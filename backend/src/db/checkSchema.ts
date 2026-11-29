@@ -363,5 +363,17 @@ async function runMigrations(): Promise<void> {
     await pool.query(sql028);
     console.log('✅ Migration 028 applied');
   }
+
+  // Migration 029: cross-incident indicator library + platform API keys
+  const needsMigration029 = await pool.query(
+    `SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'indicators'`,
+  );
+  if ((needsMigration029.rowCount ?? 0) === 0) {
+    console.log('⚙️  Running migration 029...');
+    const migrationPath029 = join(__dirname, '../../../../db/migrate_029.sql');
+    const sql029 = readFileSync(migrationPath029, 'utf8');
+    await pool.query(sql029);
+    console.log('✅ Migration 029 applied');
+  }
 }
 // Note: migration 014 block is appended below

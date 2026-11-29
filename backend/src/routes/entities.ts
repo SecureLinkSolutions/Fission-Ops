@@ -13,8 +13,39 @@ import { emitToIncident } from '../socket';
 import { z } from 'zod';
 import { pool } from '../db/pool';
 import { Entity } from '../types';
+import { recordEntityIndicator } from '../repositories/indicatorRepository';
+import { createNotification } from '../repositories/notificationRepository';
 
 const router = Router({ mergeParams: true });
+
+// Feeds every new entity into the cross-incident indicator library, and —
+// only the first time THIS incident touches an indicator already sitting in
+// a watched list — notifies the incident's assignees. Never throws: a
+// library-sync failure must not affect entity creation itself.
+async function syncEntityToIndicatorLibrary(entity: Entity, incidentId: string, orgId: string): Promise<void> {
+  const { indicator, isNewIncidentLink, watchedListNames } = await recordEntityIndicator(
+    orgId, entity.type, entity.value, incidentId, entity.id, entity.created_by,
+  );
+  if (!isNewIncidentLink || watchedListNames.length === 0) return;
+
+  const assignees = await pool.query(
+    `SELECT u.id, u.email, u.org_id FROM incident_assignments ia
+     JOIN users u ON u.id = ia.user_id WHERE ia.incident_id = $1`,
+    [incidentId],
+  );
+  for (const assignee of assignees.rows) {
+    await createNotification({
+      user_id: assignee.id,
+      org_id: assignee.org_id,
+      type: 'indicator_watch_hit',
+      title: `Watched indicator seen: ${indicator.value}`,
+      body: `In list(s): ${watchedListNames.join(', ')}`,
+      incident_id: incidentId,
+      entity_id: entity.id,
+    }).catch(() => {});
+  }
+  emitToIncident(incidentId, 'indicator:watch_hit', { entityId: entity.id, value: indicator.value, lists: watchedListNames });
+}
 
 router.get('/', authenticate, async (req: Request, res: Response) => {
   const entities = await repo.listEntitiesByIncident(req.params.incidentId);
@@ -30,9 +61,10 @@ router.post('/', authenticate, requireRole('analyst'), auditLog('entity', 'CREAT
   const body = createEntitySchema.parse(req.body);
   const entity = await repo.createEntity({ ...body, incident_id: req.params.incidentId, created_by: req.user!.sub });
   res.status(201).json(entity);
-  // Fire-and-forget enrichment
+  // Fire-and-forget enrichment and indicator-library sync
   if (req.user!.org_id) {
     runEnrichment(entity.id, req.user!.org_id).catch(() => {});
+    syncEntityToIndicatorLibrary(entity, req.params.incidentId, req.user!.org_id).catch(() => {});
   }
   emitToIncident(req.params.incidentId, 'entity:created', entity);
 });
@@ -91,6 +123,7 @@ router.post('/bulk', authenticate, requireRole('analyst'), async (req: Request, 
     if (req.user!.org_id) {
       for (const entity of created) {
         runEnrichment(entity.id, req.user!.org_id).catch(() => {});
+        syncEntityToIndicatorLibrary(entity, req.params.incidentId, req.user!.org_id).catch(() => {});
       }
     }
     emitToIncident(req.params.incidentId, 'entity:bulk_created', { count: created.length });

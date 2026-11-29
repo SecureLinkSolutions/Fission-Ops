@@ -30,6 +30,8 @@ import licenseRouter from './routes/license';
 import searchRouter from './routes/search';
 import tabletopRouter from './routes/tabletop';
 import yaraRouter from './routes/yara';
+import indicatorsRouter, { indicatorListsRouter } from './routes/indicators';
+import apiKeysRouter from './routes/apiKeys';
 import { requireFeature } from './middleware/featureGate';
 import { errorHandler, notFound } from './middleware/errorHandler';
 import { pool } from './db/pool';
@@ -111,6 +113,9 @@ v1.use('/', iocRouter);
 v1.use('/search', searchRouter);
 v1.use('/tabletop', tabletopRouter);
 v1.use('/', yaraRouter);
+v1.use('/indicators', requireFeature('indicator_library'), indicatorsRouter);
+v1.use('/indicator-lists', requireFeature('indicator_library'), indicatorListsRouter);
+v1.use('/platform-api-keys', requireFeature('indicator_library'), apiKeysRouter);
 
 app.use('/api/v1', v1);
 app.use(notFound);

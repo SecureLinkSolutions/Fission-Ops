@@ -36,6 +36,15 @@ interface ApiKeyInfo {
   masked_key: string | null;
 }
 
+interface PlatformApiKey {
+  id: string;
+  name: string;
+  key_prefix: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
 const s: Record<string, React.CSSProperties> = {
   page: { minHeight: '100vh', background: '#0d1117', padding: '32px 24px', color: '#e6edf3' },
   container: { maxWidth: '720px', margin: '0 auto' },
@@ -99,6 +108,11 @@ export default function OrgSettings() {
   const [threatIntelMode, setThreatIntelMode] = useState<'automatic' | 'manual'>('automatic');
   const [threatModeSaving, setThreatModeSaving] = useState(false);
 
+  const [platformApiKeys, setPlatformApiKeys] = useState<PlatformApiKey[]>([]);
+  const [newKeyName, setNewKeyName] = useState('');
+  const [newKeyRevealed, setNewKeyRevealed] = useState<string | null>(null);
+  const [platformKeySaving, setPlatformKeySaving] = useState(false);
+
   // Platform admin access state
   const [platformAdminAccess, setPlatformAdminAccess] = useState(false);
   const [platformAdminExpiresAt, setPlatformAdminExpiresAt] = useState<string | null>(null);
@@ -121,10 +135,37 @@ export default function OrgSettings() {
     }).catch(() => {});
   }, []);
 
+  const fetchPlatformApiKeys = useCallback(() => {
+    apiClient.get<PlatformApiKey[]>('/platform-api-keys').then((r) => {
+      setPlatformApiKeys(r.data);
+    }).catch(() => {});
+  }, []);
+
   useEffect(() => {
     fetchApiKeys();
     fetchSettings();
-  }, [fetchApiKeys, fetchSettings]);
+    fetchPlatformApiKeys();
+  }, [fetchApiKeys, fetchSettings, fetchPlatformApiKeys]);
+
+  async function handleCreatePlatformKey() {
+    if (!newKeyName.trim()) return;
+    setPlatformKeySaving(true);
+    try {
+      const r = await apiClient.post<{ key: string }>('/platform-api-keys', { name: newKeyName });
+      setNewKeyRevealed(r.data.key);
+      setNewKeyName('');
+      fetchPlatformApiKeys();
+    } catch {
+      // handled by surfaced empty state; no dedicated toast to keep this panel self-contained
+    } finally {
+      setPlatformKeySaving(false);
+    }
+  }
+
+  async function handleRevokePlatformKey(id: string) {
+    await apiClient.post(`/platform-api-keys/${id}/revoke`).catch(() => {});
+    fetchPlatformApiKeys();
+  }
 
   async function handleSaveKey(service: string) {
     const key = keyInputs[service];
@@ -576,6 +617,90 @@ export default function OrgSettings() {
               <button type="button" style={s.btn} onClick={handleSaveThreatMode} disabled={threatModeSaving}>
                 {threatModeSaving ? 'Saving…' : 'Save Mode'}
               </button>
+            </div>
+
+            {/* Platform API Keys — inbound credentials for external tools (SIEM, firewall, etc.) polling an Indicator List feed */}
+            <div style={s.section}>
+              <div style={s.sectionTitle}>Platform API Keys</div>
+              <div style={{ color: '#8b949e', fontSize: '12px', marginBottom: '16px' }}>
+                Keys external tools use to authenticate against this org&apos;s indicator list feeds. Each key is shown in full only once, at creation.
+              </div>
+
+              {newKeyRevealed && (
+                <div style={{ background: '#0d1117', border: '1px solid #3fb95044', borderRadius: '8px', padding: '12px 14px', marginBottom: '16px' }}>
+                  <div style={{ color: '#3fb950', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}>
+                    Key created — copy it now, it won&apos;t be shown again
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <code style={{ flex: 1, fontSize: '12px', color: '#e6edf3', wordBreak: 'break-all' as const }}>{newKeyRevealed}</code>
+                    <button
+                      type="button"
+                      style={{ ...s.btn, padding: '4px 10px', fontSize: '12px', background: '#21262d', border: '1px solid #30363d', color: '#8b949e' }}
+                      onClick={() => { navigator.clipboard?.writeText(newKeyRevealed).catch(() => {}); }}
+                    >
+                      Copy
+                    </button>
+                    <button
+                      type="button"
+                      style={{ ...s.btn, padding: '4px 10px', fontSize: '12px', background: '#21262d', border: '1px solid #30363d', color: '#8b949e' }}
+                      onClick={() => setNewKeyRevealed(null)}
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {platformApiKeys.length > 0 && (
+                <table style={{ width: '100%', borderCollapse: 'collapse' as const, fontSize: '13px', marginBottom: '16px' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid #30363d', color: '#8b949e', textAlign: 'left' as const }}>
+                      <th style={{ padding: '6px' }}>Name</th>
+                      <th style={{ padding: '6px' }}>Prefix</th>
+                      <th style={{ padding: '6px' }}>Created</th>
+                      <th style={{ padding: '6px' }}>Last Used</th>
+                      <th style={{ padding: '6px' }}>Status</th>
+                      <th style={{ padding: '6px' }}></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {platformApiKeys.map((k) => (
+                      <tr key={k.id} style={{ borderBottom: '1px solid #21262d' }}>
+                        <td style={{ padding: '6px', color: '#e6edf3' }}>{k.name}</td>
+                        <td style={{ padding: '6px', fontFamily: 'monospace', color: '#8b949e' }}>{k.key_prefix}…</td>
+                        <td style={{ padding: '6px', color: '#6e7681' }}>{new Date(k.created_at).toLocaleDateString()}</td>
+                        <td style={{ padding: '6px', color: '#6e7681' }}>{k.last_used_at ? new Date(k.last_used_at).toLocaleDateString() : 'Never'}</td>
+                        <td style={{ padding: '6px' }}>
+                          {k.revoked_at ? <span style={{ color: '#f85149', fontSize: '12px' }}>Revoked</span> : <span style={{ color: '#3fb950', fontSize: '12px' }}>Active</span>}
+                        </td>
+                        <td style={{ padding: '6px' }}>
+                          {!k.revoked_at && (
+                            <button
+                              type="button"
+                              style={{ background: 'transparent', border: 'none', color: '#f85149', fontSize: '12px', cursor: 'pointer' }}
+                              onClick={() => { if (confirm(`Revoke the key "${k.name}"? Anything using it will stop working.`)) handleRevokePlatformKey(k.id); }}
+                            >
+                              Revoke
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <input
+                  style={{ ...s.input, flex: 1 }}
+                  placeholder="Key name (e.g. 'SOC firewall feed')"
+                  value={newKeyName}
+                  onChange={(e) => setNewKeyName(e.target.value)}
+                />
+                <button type="button" style={s.btn} onClick={handleCreatePlatformKey} disabled={platformKeySaving || !newKeyName.trim()}>
+                  {platformKeySaving ? 'Creating…' : 'Create Key'}
+                </button>
+              </div>
             </div>
           </>
         )}

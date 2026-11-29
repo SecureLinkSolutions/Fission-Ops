@@ -101,6 +101,9 @@ declare global {
   namespace Express {
     interface Request {
       user?: JwtPayload;
+      // Set by platformApiKeyAuth for routes authenticated via API key
+      // instead of a JWT (the external-facing indicator list feed).
+      platformApiKeyOrgId?: string;
     }
   }
 }

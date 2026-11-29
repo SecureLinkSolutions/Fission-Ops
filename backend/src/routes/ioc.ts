@@ -7,6 +7,7 @@ import { createNotification } from '../repositories/notificationRepository';
 import { sendEmail } from '../services/emailService';
 import { emitToIncident } from '../socket';
 import { recordCustody } from '../repositories/custodyRepository';
+import { syncIndicatorVerdict, verdictFromIocStatus } from '../repositories/indicatorRepository';
 
 const router = Router();
 
@@ -35,6 +36,15 @@ router.patch('/entities/:entityId/ioc-status', authenticate, async (req: Request
   if (!entity) {
     res.status(404).json({ error: 'Entity not found', code: 'NOT_FOUND' });
     return;
+  }
+
+  // Keep the cross-incident indicator library's verdict in step with this
+  // entity's IOC status, if this value is already in the library.
+  if (req.user!.org_id) {
+    const verdict = verdictFromIocStatus(status);
+    if (verdict) {
+      syncIndicatorVerdict(req.user!.org_id, entity.type, entity.value, verdict).catch(() => {});
+    }
   }
 
   if (status === 'confirmed' && entity.incident_id) {
