@@ -1,13 +1,51 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
+import multer from 'multer';
+import { PDFParse } from 'pdf-parse';
+import mammoth from 'mammoth';
 import { authenticate } from '../middleware/auth';
 import { requireRole } from '../middleware/rbac';
 import { platformApiKeyAuth } from '../middleware/platformApiKey';
 import * as repo from '../repositories/indicatorRepository';
 import { exportIndicators } from '../services/indicatorExport';
+import { extractIndicators } from '../services/iocExtraction';
 
 const router = Router();
 export const indicatorListsRouter = Router();
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
+
+function uploadSingleFile(req: Request, res: Response, next: (err?: unknown) => void) {
+  upload.single('file')(req, res, (err: unknown) => {
+    if (err instanceof multer.MulterError) {
+      const message = err.code === 'LIMIT_FILE_SIZE' ? 'File is larger than the 20 MB limit' : err.message;
+      res.status(400).json({ error: message, code: 'UPLOAD_ERROR' });
+      return;
+    }
+    next(err);
+  });
+}
+
+async function extractTextFromFile(file: Express.Multer.File): Promise<string> {
+  const ext = (file.originalname.split('.').pop() || '').toLowerCase();
+  if (ext === 'pdf') {
+    const parser = new PDFParse({ data: file.buffer });
+    try {
+      const parsed = await parser.getText();
+      return parsed.text;
+    } finally {
+      await parser.destroy();
+    }
+  }
+  if (ext === 'docx') {
+    const parsed = await mammoth.extractRawText({ buffer: file.buffer });
+    return parsed.value;
+  }
+  // .txt, .csv, .log, .eml, or anything unrecognized — read as plain UTF-8.
+  // An .eml is MIME, not plain text, but the headers and body still contain
+  // plain IOC-looking strings, which is enough for regex extraction.
+  return file.buffer.toString('utf8');
+}
 
 const INDICATOR_TYPES = ['hostname', 'ip', 'email', 'domain', 'account', 'file', 'process', 'registry', 'certificate', 'url', 'custom'] as const;
 const VERDICTS = ['malicious', 'suspicious', 'harmless', 'unreviewed'] as const;
@@ -58,6 +96,67 @@ router.post('/', authenticate, requireRole('analyst'), async (req: Request, res:
   }).parse(req.body);
   const result = await repo.addIndicatorsManually(orgId, body.indicators, req.user!.sub, body.list_id);
   res.status(201).json(result);
+});
+
+function sanitizeSource(source: string): string {
+  return source.replace(/[\r\n\t]/g, ' ').trim().slice(0, 200);
+}
+
+router.post('/extract', authenticate, requireRole('analyst'), uploadSingleFile, async (req: Request, res: Response) => {
+  const orgId = requireOrg(req, res);
+  if (!orgId) return;
+
+  const file = req.file;
+  const pastedText = typeof req.body.text === 'string' ? req.body.text : undefined;
+  if (!file && !pastedText) {
+    res.status(400).json({ error: 'Provide a file or pasted text', code: 'NO_INPUT' });
+    return;
+  }
+
+  let rawText: string;
+  try {
+    rawText = file ? await extractTextFromFile(file) : pastedText!;
+  } catch (err: unknown) {
+    const msg = (err as Error)?.message ?? 'Could not read the document';
+    res.status(400).json({ error: `Could not parse the uploaded document: ${msg}`, code: 'PARSE_ERROR' });
+    return;
+  }
+
+  const source = sanitizeSource(
+    typeof req.body.source === 'string' && req.body.source.trim()
+      ? req.body.source
+      : (file ? file.originalname : 'Pasted text'),
+  );
+  const listId = typeof req.body.list_id === 'string' && req.body.list_id ? req.body.list_id : undefined;
+
+  const found = extractIndicators(rawText);
+  const sourceTag = `source:${source}`;
+  const items = found.map((f) => ({ type: f.type, value: f.value, tags: [sourceTag, ...f.tags] }));
+
+  const byType: Record<string, number> = {};
+  for (const f of found) byType[f.type] = (byType[f.type] ?? 0) + 1;
+
+  if (items.length === 0) {
+    res.json({ source, found: 0, created: 0, already_existed: 0, by_type: byType, results: [] });
+    return;
+  }
+
+  const result = await repo.addIndicatorsManually(orgId, items, req.user!.sub, listId, 'import');
+  res.status(201).json({
+    source,
+    found: items.length,
+    created: result.created,
+    already_existed: result.already_existed,
+    by_type: byType,
+    results: result.results.map((r) => ({
+      type: r.indicator.type,
+      value: r.indicator.value,
+      tags: r.indicator.tags,
+      verdict: r.indicator.verdict,
+      tlp: r.indicator.tlp,
+      wasNew: r.wasNew,
+    })),
+  });
 });
 
 router.get('/export', authenticate, async (req: Request, res: Response) => {

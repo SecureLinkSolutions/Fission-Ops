@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { apiClient } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -29,6 +29,24 @@ interface IndicatorList {
   tlp: string;
   watched: boolean;
   indicator_count: number;
+}
+
+interface ExtractResultItem {
+  type: string;
+  value: string;
+  tags: string[];
+  verdict: string;
+  tlp: string;
+  wasNew: boolean;
+}
+
+interface ExtractResponse {
+  source: string;
+  found: number;
+  created: number;
+  already_existed: number;
+  by_type: Record<string, number>;
+  results: ExtractResultItem[];
 }
 
 const VERDICT_DISPLAY: Record<string, { label: string; color: string }> = {
@@ -87,6 +105,16 @@ export default function IndicatorLibrary() {
   const [showNewList, setShowNewList] = useState(false);
   const [newListName, setNewListName] = useState('');
   const [newListWatched, setNewListWatched] = useState(false);
+
+  const [showExtract, setShowExtract] = useState(false);
+  const [extractFile, setExtractFile] = useState<File | null>(null);
+  const [extractText, setExtractText] = useState('');
+  const [extractSource, setExtractSource] = useState('');
+  const [extractListId, setExtractListId] = useState('');
+  const [extractDragOver, setExtractDragOver] = useState(false);
+  const [extracting, setExtracting] = useState(false);
+  const [extractResult, setExtractResult] = useState<ExtractResponse | null>(null);
+  const extractFileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -201,6 +229,57 @@ export default function IndicatorLibrary() {
     }
   }
 
+  function closeExtract() {
+    setShowExtract(false);
+    setExtractFile(null);
+    setExtractText('');
+    setExtractSource('');
+    setExtractListId('');
+    setExtractResult(null);
+  }
+
+  function pickExtractFile(file: File) {
+    setExtractFile(file);
+    setExtractText('');
+  }
+
+  function handleExtractFileInput(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (file) pickExtractFile(file);
+    e.target.value = '';
+  }
+
+  function handleExtractDrop(e: React.DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setExtractDragOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) pickExtractFile(file);
+  }
+
+  async function handleExtractSubmit() {
+    if (!extractFile && !extractText.trim()) return;
+    setExtracting(true);
+    try {
+      const formData = new FormData();
+      if (extractFile) formData.append('file', extractFile);
+      else formData.append('text', extractText);
+      if (extractSource.trim()) formData.append('source', extractSource.trim());
+      if (extractListId) formData.append('list_id', extractListId);
+
+      const res = await apiClient.post<ExtractResponse>('/indicators/extract', formData, {
+        headers: { 'Content-Type': undefined },
+      });
+      setExtractResult(res.data);
+      load();
+    } catch (err: unknown) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const msg = (err as any)?.response?.data?.error ?? 'Could not extract indicators from that input.';
+      addToast({ id: Date.now().toString(), type: 'error', title: 'Extraction Failed', body: msg, read: false, created_at: new Date().toISOString() });
+    } finally {
+      setExtracting(false);
+    }
+  }
+
   return (
     <div style={{ padding: '32px', maxWidth: '1400px', margin: '0 auto', color: '#e6edf3' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
@@ -212,6 +291,7 @@ export default function IndicatorLibrary() {
         </div>
         <div style={{ display: 'flex', gap: '8px' }}>
           {canManage && <button type="button" style={s.btn} onClick={() => setShowAdd(true)}>+ Add Indicators</button>}
+          {canManage && <button type="button" style={s.outlineBtn} onClick={() => setShowExtract(true)}>Extract from Document</button>}
           <div style={{ position: 'relative' as const }}>
             <select style={s.outlineBtn} onChange={(e) => { if (e.target.value) { handleExport(e.target.value); e.target.value = ''; } }} defaultValue="">
               <option value="" disabled>Export…</option>
@@ -396,6 +476,143 @@ export default function IndicatorLibrary() {
               <button type="button" style={{ ...s.btn, flex: 1 }} onClick={handleAddIndicators}>Save</button>
               <button type="button" style={{ ...s.outlineBtn, flex: 1 }} onClick={() => setShowAdd(false)}>Cancel</button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {showExtract && (
+        <div style={{ position: 'fixed' as const, inset: 0, background: '#000000aa', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }} onClick={closeExtract}>
+          <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: '10px', padding: '24px', width: '560px', maxWidth: '92vw', maxHeight: '85vh', overflowY: 'auto' as const }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontSize: '16px', fontWeight: 600, marginBottom: '14px' }}>Extract indicators from document</div>
+
+            {!extractResult ? (
+              <>
+                <div style={{ color: '#8b949e', fontSize: '12px', marginBottom: '10px' }}>
+                  Upload a report (.txt, .csv, .log, .eml, .pdf, .docx) or paste text below. IPs, domains, URLs, emails and file hashes are pulled out automatically — including defanged notation like <code>hxxp://</code> or <code>evil[.]com</code>. Anything already in the library is reported as a duplicate, not re-added.
+                </div>
+
+                <div
+                  onDragOver={(e) => { e.preventDefault(); setExtractDragOver(true); }}
+                  onDragLeave={() => setExtractDragOver(false)}
+                  onDrop={handleExtractDrop}
+                  onClick={() => extractFileInputRef.current?.click()}
+                  style={{
+                    border: `1px dashed ${extractDragOver ? '#58a6ff' : '#30363d'}`,
+                    borderRadius: '8px',
+                    padding: '20px',
+                    textAlign: 'center' as const,
+                    cursor: 'pointer',
+                    marginBottom: '10px',
+                    background: extractDragOver ? '#58a6ff11' : 'transparent',
+                    color: extractFile ? '#e6edf3' : '#8b949e',
+                    fontSize: '13px',
+                  }}
+                >
+                  <input
+                    ref={extractFileInputRef}
+                    type="file"
+                    accept=".txt,.csv,.log,.eml,.pdf,.docx"
+                    onChange={handleExtractFileInput}
+                    style={{ display: 'none' }}
+                  />
+                  {extractFile ? (
+                    <>
+                      📄 {extractFile.name}
+                      <button type="button" onClick={(e) => { e.stopPropagation(); setExtractFile(null); }} style={{ marginLeft: '10px', background: 'transparent', border: '1px solid #30363d', borderRadius: '4px', color: '#8b949e', fontSize: '11px', cursor: 'pointer', padding: '2px 8px' }}>Remove</button>
+                    </>
+                  ) : (
+                    'Drag a file here, or click to browse'
+                  )}
+                </div>
+
+                <div style={{ textAlign: 'center' as const, color: '#484f58', fontSize: '11px', marginBottom: '10px' }}>— or —</div>
+
+                <textarea
+                  style={{ ...s.input, width: '100%', boxSizing: 'border-box' as const, minHeight: '100px', fontFamily: 'monospace', marginBottom: '10px', resize: 'vertical' as const, opacity: extractFile ? 0.5 : 1 }}
+                  value={extractText}
+                  disabled={!!extractFile}
+                  onChange={(e) => setExtractText(e.target.value)}
+                  placeholder="Paste a threat report, phishing email, or analyst notes here…"
+                />
+
+                <input
+                  style={{ ...s.input, width: '100%', boxSizing: 'border-box' as const, marginBottom: '10px' }}
+                  placeholder={`Source (defaults to ${extractFile ? extractFile.name : '"Pasted text"'})`}
+                  value={extractSource}
+                  onChange={(e) => setExtractSource(e.target.value)}
+                />
+
+                <select style={{ ...s.input, width: '100%', boxSizing: 'border-box' as const, marginBottom: '14px' }} value={extractListId} onChange={(e) => setExtractListId(e.target.value)}>
+                  <option value="">No list</option>
+                  {lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+                </select>
+
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    style={{ ...s.btn, flex: 1, opacity: extracting || (!extractFile && !extractText.trim()) ? 0.6 : 1, cursor: extracting || (!extractFile && !extractText.trim()) ? 'not-allowed' : 'pointer' }}
+                    onClick={handleExtractSubmit}
+                    disabled={extracting || (!extractFile && !extractText.trim())}
+                  >
+                    {extracting ? 'Extracting…' : 'Extract indicators'}
+                  </button>
+                  <button type="button" style={{ ...s.outlineBtn, flex: 1 }} onClick={closeExtract}>Cancel</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div style={{ fontSize: '13px', color: '#e6edf3', marginBottom: '14px' }}>
+                  Found <strong>{extractResult.found}</strong> indicator{extractResult.found === 1 ? '' : 's'} in <strong>{extractResult.source}</strong>
+                  {extractResult.found > 0 && (
+                    <> — <span style={{ color: '#3fb950' }}>{extractResult.created} new</span>, <span style={{ color: '#d29922' }}>{extractResult.already_existed} already in your library</span></>
+                  )}
+                </div>
+
+                {extractResult.results.length > 0 && (
+                  <div style={{ maxHeight: '320px', overflowY: 'auto', border: '1px solid #21262d', borderRadius: '6px', marginBottom: '14px' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse' as const, fontSize: '12px' }}>
+                      <thead>
+                        <tr style={{ borderBottom: '1px solid #30363d', color: '#8b949e', textAlign: 'left' as const }}>
+                          <th style={{ padding: '6px 8px' }}>Type</th>
+                          <th style={{ padding: '6px 8px' }}>Value</th>
+                          <th style={{ padding: '6px 8px' }}>Verdict</th>
+                          <th style={{ padding: '6px 8px' }}></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {extractResult.results.map((r, i) => {
+                          const verdictDisplay = VERDICT_DISPLAY[r.verdict] ?? VERDICT_DISPLAY.unreviewed;
+                          return (
+                            <tr key={i} style={{ borderBottom: '1px solid #21262d' }}>
+                              <td style={{ padding: '6px 8px' }}>
+                                <span style={{ background: `${ENTITY_TYPE_COLORS[r.type]}22`, color: ENTITY_TYPE_COLORS[r.type], border: `1px solid ${ENTITY_TYPE_COLORS[r.type]}44`, borderRadius: '4px', padding: '2px 6px', fontSize: '10px', fontWeight: 700 }}>
+                                  {ENTITY_TYPE_ICONS[r.type] ?? '•'} {ENTITY_TYPE_LABELS[r.type] ?? r.type.toUpperCase()}
+                                </span>
+                              </td>
+                              <td style={{ padding: '6px 8px', fontFamily: 'monospace', color: '#e6edf3' }}>{r.value}</td>
+                              <td style={{ padding: '6px 8px' }}>
+                                <span style={{ background: `${verdictDisplay.color}22`, color: verdictDisplay.color, border: `1px solid ${verdictDisplay.color}44`, borderRadius: '20px', padding: '2px 10px', fontSize: '10px', fontWeight: 700 }}>{verdictDisplay.label}</span>
+                              </td>
+                              <td style={{ padding: '6px 8px' }}>
+                                {!r.wasNew && <span style={{ background: '#d2992222', color: '#d29922', border: '1px solid #d2992244', borderRadius: '4px', padding: '2px 6px', fontSize: '10px', fontWeight: 700 }}>DUPLICATE</span>}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {extractResult.found === 0 && (
+                  <div style={{ color: '#8b949e', fontSize: '13px', marginBottom: '14px' }}>No indicators were found in that input.</div>
+                )}
+
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button type="button" style={{ ...s.btn, flex: 1 }} onClick={closeExtract}>Done</button>
+                  <button type="button" style={{ ...s.outlineBtn, flex: 1 }} onClick={() => { setExtractResult(null); setExtractFile(null); setExtractText(''); setExtractSource(''); }}>Extract more</button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

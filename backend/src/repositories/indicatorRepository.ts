@@ -170,20 +170,23 @@ export async function addIndicatorsManually(
   items: ManualIndicatorInput[],
   createdBy: string,
   listId?: string,
-): Promise<{ created: number; already_existed: number; indicators: Indicator[] }> {
+  origin: 'manual' | 'import' = 'manual',
+): Promise<{ created: number; already_existed: number; indicators: Indicator[]; results: { indicator: Indicator; wasNew: boolean }[] }> {
   let created = 0;
   let already_existed = 0;
   const indicators: Indicator[] = [];
+  const results: { indicator: Indicator; wasNew: boolean }[] = [];
   for (const item of items) {
     const existing = await pool.query(
       `SELECT 1 FROM indicators WHERE org_id = $1 AND type = $2 AND value = $3`,
       [orgId, item.type, item.value],
     );
-    if ((existing.rowCount ?? 0) > 0) already_existed++; else created++;
+    const wasNew = (existing.rowCount ?? 0) === 0;
+    if (wasNew) created++; else already_existed++;
 
     const result = await pool.query(
       `INSERT INTO indicators (org_id, type, value, tags, notes, tlp, expires_at, origin, created_by)
-       VALUES ($1, $2, $3, $4, $5, COALESCE($6, 'amber'), $7, 'manual', $8)
+       VALUES ($1, $2, $3, $4, $5, COALESCE($6, 'amber'), $7, $9, $8)
        ON CONFLICT (org_id, type, value) DO UPDATE SET
          tags = (SELECT ARRAY(SELECT DISTINCT unnest(indicators.tags || EXCLUDED.tags))),
          notes = COALESCE(EXCLUDED.notes, indicators.notes),
@@ -191,10 +194,11 @@ export async function addIndicatorsManually(
          expires_at = COALESCE(EXCLUDED.expires_at, indicators.expires_at),
          updated_at = NOW()
        RETURNING *`,
-      [orgId, item.type, item.value, item.tags ?? [], item.notes ?? null, item.tlp ?? null, item.expires_at ?? null, createdBy],
+      [orgId, item.type, item.value, item.tags ?? [], item.notes ?? null, item.tlp ?? null, item.expires_at ?? null, createdBy, origin],
     );
     const indicator = result.rows[0] as Indicator;
     indicators.push(indicator);
+    results.push({ indicator, wasNew });
     if (listId) {
       await pool.query(
         `INSERT INTO indicator_list_members (list_id, indicator_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
@@ -202,7 +206,7 @@ export async function addIndicatorsManually(
       );
     }
   }
-  return { created, already_existed, indicators };
+  return { created, already_existed, indicators, results };
 }
 
 export interface IndicatorUpdate {
