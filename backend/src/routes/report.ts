@@ -31,8 +31,10 @@ const fonts = {
 // every font descriptor, even plain built-in font names — an unset urlResolver
 // throws immediately. URLResolver's resolve() only ever touches its `fs` arg
 // for actual http(s):// URLs, which standard font names never are, so a
-// filesystem-less resolver is safe here.
-const printer = new PdfPrinter(fonts, undefined, new URLResolver(undefined));
+// filesystem-less resolver is safe here. `concurrency` just needs to be a
+// positive integer (pdfmake >=0.3.1x rejects undefined); 1 is fine since
+// nothing here actually fetches a remote URL.
+const printer = new PdfPrinter(fonts, undefined, new URLResolver(undefined, undefined, 1));
 
 router.get('/:id/report', authenticate, async (req: Request, res: Response) => {
   const incident = await incidentRepo.getIncidentById(req.params.id);

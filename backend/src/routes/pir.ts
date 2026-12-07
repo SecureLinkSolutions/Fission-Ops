@@ -32,8 +32,9 @@ const fonts = {
   },
 };
 // See routes/report.ts for why a urlResolver is required here even though
-// these are plain built-in font names, not remote files.
-const printer = new PdfPrinter(fonts, undefined, new URLResolver(undefined));
+// these are plain built-in font names, not remote files, and why
+// `concurrency` is passed explicitly.
+const printer = new PdfPrinter(fonts, undefined, new URLResolver(undefined, undefined, 1));
 
 // ─── Narrative CRUD ─────────────────────────────────────────────────────────
 

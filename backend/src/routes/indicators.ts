@@ -1,8 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import multer from 'multer';
-import { PDFParse } from 'pdf-parse';
 import mammoth from 'mammoth';
+import { extractPdfText } from '../services/pdfTextExtraction';
 import { authenticate } from '../middleware/auth';
 import { requireRole } from '../middleware/rbac';
 import { platformApiKeyAuth } from '../middleware/platformApiKey';
@@ -31,13 +31,7 @@ function uploadSingleFile(req: Request, res: Response, next: (err?: unknown) => 
 async function extractTextFromFile(file: Express.Multer.File): Promise<string> {
   const ext = (file.originalname.split('.').pop() || '').toLowerCase();
   if (ext === 'pdf') {
-    const parser = new PDFParse({ data: file.buffer });
-    try {
-      const parsed = await parser.getText();
-      return parsed.text;
-    } finally {
-      await parser.destroy();
-    }
+    return extractPdfText(file.buffer);
   }
   if (ext === 'docx') {
     const parsed = await mammoth.extractRawText({ buffer: file.buffer });
