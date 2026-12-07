@@ -97,8 +97,10 @@ export default function OrgSettings() {
     { service: 'abuseipdb', has_key: false, masked_key: null },
     { service: 'shodan', has_key: false, masked_key: null },
     { service: 'anthropic', has_key: false, masked_key: null },
+    { service: 'hybrid_analysis', has_key: false, masked_key: null },
+    { service: 'abusech', has_key: false, masked_key: null },
   ]);
-  const [keyInputs, setKeyInputs] = useState<Record<string, string>>({ virustotal: '', abuseipdb: '', shodan: '', anthropic: '' });
+  const [keyInputs, setKeyInputs] = useState<Record<string, string>>({ virustotal: '', abuseipdb: '', shodan: '', anthropic: '', hybrid_analysis: '', abusech: '' });
   const [showKey, setShowKey] = useState<Record<string, boolean>>({});
   const [keySaving, setKeySaving] = useState<Record<string, boolean>>({});
   const [keyTestResult, setKeyTestResult] = useState<Record<string, { success: boolean; message: string } | null>>({});
@@ -292,7 +294,7 @@ export default function OrgSettings() {
 
   const canEdit = user?.role === 'incident_commander' || user?.role === 'platform_admin';
 
-  const SERVICE_LABELS: Record<string, string> = { virustotal: 'VirusTotal', abuseipdb: 'AbuseIPDB', shodan: 'Shodan', anthropic: 'Anthropic (AI Narrative)' };
+  const SERVICE_LABELS: Record<string, string> = { virustotal: 'VirusTotal', abuseipdb: 'AbuseIPDB', shodan: 'Shodan', anthropic: 'Anthropic (AI Narrative)', hybrid_analysis: 'Hybrid Analysis', abusech: 'abuse.ch' };
 
   return (
     <div style={s.page}>

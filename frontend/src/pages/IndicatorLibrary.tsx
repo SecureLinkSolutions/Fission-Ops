@@ -47,6 +47,7 @@ interface ExtractResponse {
   already_existed: number;
   by_type: Record<string, number>;
   results: ExtractResultItem[];
+  email?: { from: string | null; subject: string | null; attachmentCount: number };
 }
 
 const VERDICT_DISPLAY: Record<string, { label: string; color: string }> = {
@@ -266,7 +267,10 @@ export default function IndicatorLibrary() {
       if (extractSource.trim()) formData.append('source', extractSource.trim());
       if (extractListId) formData.append('list_id', extractListId);
 
-      const res = await apiClient.post<ExtractResponse>('/indicators/extract', formData, {
+      const ext = extractFile ? extractFile.name.split('.').pop()?.toLowerCase() : undefined;
+      const endpoint = ext === 'eml' || ext === 'msg' ? '/indicators/extract-email' : '/indicators/extract';
+
+      const res = await apiClient.post<ExtractResponse>(endpoint, formData, {
         headers: { 'Content-Type': undefined },
       });
       setExtractResult(res.data);
@@ -488,7 +492,7 @@ export default function IndicatorLibrary() {
             {!extractResult ? (
               <>
                 <div style={{ color: '#8b949e', fontSize: '12px', marginBottom: '10px' }}>
-                  Upload a report (.txt, .csv, .log, .eml, .pdf, .docx) or paste text below. IPs, domains, URLs, emails and file hashes are pulled out automatically — including defanged notation like <code>hxxp://</code> or <code>evil[.]com</code>. Anything already in the library is reported as a duplicate, not re-added.
+                  Upload a report (.txt, .csv, .log, .eml, .msg, .pdf, .docx) or paste text below. IPs, domains, URLs, emails and file hashes are pulled out automatically — including defanged notation like <code>hxxp://</code> or <code>evil[.]com</code>. A dropped .eml or Outlook .msg is parsed as a real email (sender, body, attachment hashes) and the resulting indicators are enriched automatically. Anything already in the library is reported as a duplicate, not re-added.
                 </div>
 
                 <div
@@ -511,7 +515,7 @@ export default function IndicatorLibrary() {
                   <input
                     ref={extractFileInputRef}
                     type="file"
-                    accept=".txt,.csv,.log,.eml,.pdf,.docx"
+                    accept=".txt,.csv,.log,.eml,.msg,.pdf,.docx"
                     onChange={handleExtractFileInput}
                     style={{ display: 'none' }}
                   />
@@ -561,12 +565,19 @@ export default function IndicatorLibrary() {
               </>
             ) : (
               <>
-                <div style={{ fontSize: '13px', color: '#e6edf3', marginBottom: '14px' }}>
+                <div style={{ fontSize: '13px', color: '#e6edf3', marginBottom: extractResult.email ? '6px' : '14px' }}>
                   Found <strong>{extractResult.found}</strong> indicator{extractResult.found === 1 ? '' : 's'} in <strong>{extractResult.source}</strong>
                   {extractResult.found > 0 && (
                     <> — <span style={{ color: '#3fb950' }}>{extractResult.created} new</span>, <span style={{ color: '#d29922' }}>{extractResult.already_existed} already in your library</span></>
                   )}
                 </div>
+                {extractResult.email && (
+                  <div style={{ fontSize: '12px', color: '#8b949e', marginBottom: '14px' }}>
+                    From: <strong>{extractResult.email.from ?? 'unknown'}</strong>
+                    {extractResult.email.subject && <> — "{extractResult.email.subject}"</>}
+                    {' '}— {extractResult.email.attachmentCount} attachment{extractResult.email.attachmentCount === 1 ? '' : 's'}
+                  </div>
+                )}
 
                 {extractResult.results.length > 0 && (
                   <div style={{ maxHeight: '320px', overflowY: 'auto', border: '1px solid #21262d', borderRadius: '6px', marginBottom: '14px' }}>

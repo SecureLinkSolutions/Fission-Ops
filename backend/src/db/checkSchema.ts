@@ -375,5 +375,17 @@ async function runMigrations(): Promise<void> {
     await pool.query(sql029);
     console.log('✅ Migration 029 applied');
   }
+
+  // Migration 030: hybrid_analysis/abusech org_api_keys services + indicator enrichment columns
+  const needsMigration030 = await pool.query(
+    `SELECT 1 FROM information_schema.columns WHERE table_name = 'indicators' AND column_name = 'enrichment_data'`,
+  );
+  if ((needsMigration030.rowCount ?? 0) === 0) {
+    console.log('⚙️  Running migration 030...');
+    const migrationPath030 = join(__dirname, '../../../../db/migrate_030.sql');
+    const sql030 = readFileSync(migrationPath030, 'utf8');
+    await pool.query(sql030);
+    console.log('✅ Migration 030 applied');
+  }
 }
 // Note: migration 014 block is appended below

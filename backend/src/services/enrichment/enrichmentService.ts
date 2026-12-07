@@ -3,6 +3,8 @@ import { pool } from '../../db/pool';
 import { queryVirusTotal } from './virustotal';
 import { queryAbuseIPDB } from './abuseipdb';
 import { queryShodan } from './shodan';
+import { queryHybridAnalysis } from './hybridAnalysis';
+import { queryAbuseCh, AbuseChResult } from './abuseCh';
 import { emitToIncident } from '../../socket';
 import { recordCustody } from '../../repositories/custodyRepository';
 
@@ -49,7 +51,7 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
     keys[row.service] = row.api_key;
   }
 
-  if (!keys['virustotal'] && !keys['abuseipdb'] && !keys['shodan']) {
+  if (!keys['virustotal'] && !keys['abuseipdb'] && !keys['shodan'] && !keys['hybrid_analysis'] && !keys['abusech']) {
     await pool.query(
       `UPDATE entities SET enrichment_status = 'skipped', enrichment_updated_at = NOW() WHERE id = $1`,
       [entityId],
@@ -57,6 +59,8 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
     await recordEnrichment({ entity_id: entityId, source: 'virustotal', summary: 'Skipped: no API key configured', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
     await recordEnrichment({ entity_id: entityId, source: 'abuseipdb', summary: 'Skipped: no API key configured', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
     await recordEnrichment({ entity_id: entityId, source: 'shodan', summary: 'Skipped: no API key configured', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
+    await recordEnrichment({ entity_id: entityId, source: 'hybrid_analysis', summary: 'Skipped: no API key configured', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
+    await recordEnrichment({ entity_id: entityId, source: 'abusech', summary: 'Skipped: no API key configured', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
     return;
   }
 
@@ -137,9 +141,64 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
     await recordEnrichment({ entity_id: entityId, source: 'shodan', summary: 'Skipped: no API key configured', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
   }
 
+  // Hybrid Analysis — file, url
+  if (keys['hybrid_analysis'] && ['file', 'url'].includes(entity.type)) {
+    try {
+      const haResult = await queryHybridAnalysis(keys['hybrid_analysis'], entity.type, entity.value);
+      if (haResult) {
+        enrichmentData.hybrid_analysis = haResult;
+        await recordEnrichment({
+          entity_id: entityId,
+          source: 'hybrid_analysis',
+          verdict: haResult.top_verdict ?? undefined,
+          raw_result: haResult as unknown as Record<string, unknown>,
+          summary: haResult.matches > 0
+            ? `Hybrid Analysis: ${haResult.matches} report(s), top verdict: ${haResult.top_verdict ?? 'unknown'}`
+            : 'Hybrid Analysis: no existing reports found',
+        });
+      } else {
+        await recordEnrichment({ entity_id: entityId, source: 'hybrid_analysis', summary: 'Skipped: no result returned', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await recordEnrichment({ entity_id: entityId, source: 'hybrid_analysis', summary: `Failed: ${msg}` });
+    }
+  } else if (!keys['hybrid_analysis'] && ['file', 'url'].includes(entity.type)) {
+    await recordEnrichment({ entity_id: entityId, source: 'hybrid_analysis', summary: 'Skipped: no API key configured', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
+  }
+
+  // abuse.ch (URLhaus / ThreatFox / MalwareBazaar) — ip, domain, hostname, url, file
+  if (keys['abusech'] && ['ip', 'domain', 'hostname', 'url', 'file'].includes(entity.type)) {
+    try {
+      const abusechResult = await queryAbuseCh(keys['abusech'], entity.type, entity.value);
+      if (abusechResult) {
+        enrichmentData.abusech = abusechResult;
+        const hits = (abusechResult.urlhaus?.url_count ?? 0) + (abusechResult.threatfox?.matches ?? 0) + (abusechResult.malwarebazaar?.found ? 1 : 0);
+        await recordEnrichment({
+          entity_id: entityId,
+          source: 'abusech',
+          raw_result: abusechResult as unknown as Record<string, unknown>,
+          summary: hits > 0 ? `abuse.ch: ${hits} hit(s) across URLhaus/ThreatFox/MalwareBazaar` : 'abuse.ch: no hits found',
+        });
+      } else {
+        await recordEnrichment({ entity_id: entityId, source: 'abusech', summary: 'Skipped: no result returned', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await recordEnrichment({ entity_id: entityId, source: 'abusech', summary: `Failed: ${msg}` });
+    }
+  } else if (!keys['abusech'] && ['ip', 'domain', 'hostname', 'url', 'file'].includes(entity.type)) {
+    await recordEnrichment({ entity_id: entityId, source: 'abusech', summary: 'Skipped: no API key configured', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
+  }
+
   // Determine verdict
   const vt = enrichmentData.virustotal as { malicious?: number; suspicious?: number } | undefined;
   const abuse = enrichmentData.abuseipdb as { abuse_confidence_score?: number } | undefined;
+  const ha = enrichmentData.hybrid_analysis as { top_verdict?: string | null; matches?: number } | undefined;
+  const abusech = enrichmentData.abusech as AbuseChResult | undefined;
+  const abusechHits = abusech
+    ? (abusech.urlhaus?.url_count ?? 0) + (abusech.threatfox?.matches ?? 0) + (abusech.malwarebazaar?.found ? 1 : 0)
+    : 0;
 
   let verdict = 'unknown';
   if (vt) {
@@ -151,6 +210,9 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
     else verdict = 'clean';
   }
 
+  if (ha?.top_verdict === 'malicious') verdict = 'malicious';
+  else if (verdict !== 'malicious' && abusechHits > 0) verdict = 'suspicious';
+
   enrichmentData.verdict = verdict;
 
   // --- Auto-populate entity_details from enrichment results ---
@@ -161,6 +223,8 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
   const vtTyped = enrichmentData.virustotal as { malicious?: number; suspicious?: number; engines_total?: number } | undefined;
   const abuseTyped = enrichmentData.abuseipdb as { country?: string; isp?: string; asn?: string } | undefined;
   const shodanTyped = enrichmentData.shodan as { ports?: number[]; org?: string } | undefined;
+  const haTyped = enrichmentData.hybrid_analysis as { top_verdict?: string | null; top_threat_score?: number | null; vx_family?: string | null } | undefined;
+  const abusechTyped = enrichmentData.abusech as AbuseChResult | undefined;
 
   if (entity.type === 'ip') {
     if (abuseTyped?.country != null) tiFields['ti_country'] = abuseTyped.country;
@@ -170,19 +234,34 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
     if (shodanTyped?.org != null) tiFields['ti_org'] = shodanTyped.org;
     if (vtTyped?.malicious != null) tiFields['ti_vt_malicious'] = vtTyped.malicious;
     if (vtTyped?.suspicious != null) tiFields['ti_vt_suspicious'] = vtTyped.suspicious;
+    if (abusechTyped?.urlhaus?.url_count != null) tiFields['ti_abusech_urlhaus_hits'] = abusechTyped.urlhaus.url_count;
+    if (abusechTyped?.threatfox?.matches != null) tiFields['ti_abusech_threatfox_hits'] = abusechTyped.threatfox.matches;
   } else if (entity.type === 'domain') {
     if (vtTyped?.malicious != null) tiFields['ti_vt_malicious'] = vtTyped.malicious;
     if (vtTyped?.suspicious != null) tiFields['ti_vt_suspicious'] = vtTyped.suspicious;
+    if (abusechTyped?.urlhaus?.url_count != null) tiFields['ti_abusech_urlhaus_hits'] = abusechTyped.urlhaus.url_count;
+    if (abusechTyped?.threatfox?.matches != null) tiFields['ti_abusech_threatfox_hits'] = abusechTyped.threatfox.matches;
   } else if (entity.type === 'url') {
     if (vtTyped?.malicious != null) tiFields['ti_vt_malicious'] = vtTyped.malicious;
     if (vtTyped?.suspicious != null) tiFields['ti_vt_suspicious'] = vtTyped.suspicious;
+    if (haTyped?.top_verdict != null) tiFields['ti_ha_verdict'] = haTyped.top_verdict;
+    if (haTyped?.top_threat_score != null) tiFields['ti_ha_threat_score'] = haTyped.top_threat_score;
+    if (abusechTyped?.urlhaus?.url_count != null) tiFields['ti_abusech_urlhaus_hits'] = abusechTyped.urlhaus.url_count;
+    if (abusechTyped?.threatfox?.matches != null) tiFields['ti_abusech_threatfox_hits'] = abusechTyped.threatfox.matches;
   } else if (entity.type === 'file') {
     if (vtTyped?.malicious != null) tiFields['ti_vt_malicious'] = vtTyped.malicious;
     if (vtTyped?.suspicious != null) tiFields['ti_vt_suspicious'] = vtTyped.suspicious;
     if (vtTyped?.engines_total != null) tiFields['ti_vt_total_engines'] = vtTyped.engines_total;
+    if (haTyped?.top_verdict != null) tiFields['ti_ha_verdict'] = haTyped.top_verdict;
+    if (haTyped?.top_threat_score != null) tiFields['ti_ha_threat_score'] = haTyped.top_threat_score;
+    if (haTyped?.vx_family != null) tiFields['ti_ha_vx_family'] = haTyped.vx_family;
+    if (abusechTyped?.malwarebazaar?.found != null) tiFields['ti_abusech_malwarebazaar_hit'] = abusechTyped.malwarebazaar.found;
+    if (abusechTyped?.threatfox?.matches != null) tiFields['ti_abusech_threatfox_hits'] = abusechTyped.threatfox.matches;
   } else if (entity.type === 'hostname') {
     if (shodanTyped?.ports != null) tiFields['ti_ports'] = shodanTyped.ports.join(', ');
     if (shodanTyped?.org != null) tiFields['ti_org'] = shodanTyped.org;
+    if (abusechTyped?.urlhaus?.url_count != null) tiFields['ti_abusech_urlhaus_hits'] = abusechTyped.urlhaus.url_count;
+    if (abusechTyped?.threatfox?.matches != null) tiFields['ti_abusech_threatfox_hits'] = abusechTyped.threatfox.matches;
   }
 
   const mergedDetails = { ...currentDetails, ...tiFields };
@@ -205,6 +284,6 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
     action: 'enrichment_retrieved',
     actor_id: triggeredBy,
     actor_name: triggeredByName,
-    details: { sources: ['virustotal', 'abuseipdb', 'shodan'], verdict },
+    details: { sources: ['virustotal', 'abuseipdb', 'shodan', 'hybrid_analysis', 'abusech'], verdict },
   }).catch(() => {});
 }

@@ -233,6 +233,27 @@ export async function updateIndicator(id: string, orgId: string, patch: Indicato
   return result.rows[0] ?? null;
 }
 
+export async function updateIndicatorEnrichment(
+  id: string,
+  orgId: string,
+  enrichmentData: Record<string, unknown>,
+  verdict?: Indicator['verdict'],
+): Promise<void> {
+  if (verdict) {
+    await pool.query(
+      `UPDATE indicators SET enrichment_data = $1, enrichment_checked_at = NOW(), verdict = $4
+       WHERE id = $2 AND org_id = $3`,
+      [JSON.stringify(enrichmentData), id, orgId, verdict],
+    );
+  } else {
+    await pool.query(
+      `UPDATE indicators SET enrichment_data = $1, enrichment_checked_at = NOW()
+       WHERE id = $2 AND org_id = $3`,
+      [JSON.stringify(enrichmentData), id, orgId],
+    );
+  }
+}
+
 export async function deleteIndicator(id: string, orgId: string): Promise<boolean> {
   const result = await pool.query(`DELETE FROM indicators WHERE id = $1 AND org_id = $2`, [id, orgId]);
   return (result.rowCount ?? 0) > 0;

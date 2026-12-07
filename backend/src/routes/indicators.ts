@@ -9,6 +9,8 @@ import { platformApiKeyAuth } from '../middleware/platformApiKey';
 import * as repo from '../repositories/indicatorRepository';
 import { exportIndicators } from '../services/indicatorExport';
 import { extractIndicators } from '../services/iocExtraction';
+import { extractFromEml, extractFromMsg } from '../services/emailIocExtraction';
+import { runIndicatorEnrichment } from '../services/indicatorEnrichmentService';
 
 const router = Router();
 export const indicatorListsRouter = Router();
@@ -157,6 +159,75 @@ router.post('/extract', authenticate, requireRole('analyst'), uploadSingleFile, 
       wasNew: r.wasNew,
     })),
   });
+});
+
+const ENRICHABLE_TYPES = ['ip', 'domain', 'hostname', 'url', 'file'];
+
+router.post('/extract-email', authenticate, requireRole('analyst'), uploadSingleFile, async (req: Request, res: Response) => {
+  const orgId = requireOrg(req, res);
+  if (!orgId) return;
+
+  const file = req.file;
+  if (!file) {
+    res.status(400).json({ error: 'Provide a .eml or .msg file', code: 'NO_INPUT' });
+    return;
+  }
+
+  const ext = (file.originalname.split('.').pop() || '').toLowerCase();
+  if (ext !== 'eml' && ext !== 'msg') {
+    res.status(400).json({ error: 'Unsupported file type, expected .eml or .msg', code: 'UNSUPPORTED_TYPE' });
+    return;
+  }
+
+  let parsed: { indicators: { type: string; value: string; tags: string[] }[]; from: string | null; subject: string | null; attachmentCount: number };
+  try {
+    parsed = ext === 'eml' ? await extractFromEml(file.buffer) : extractFromMsg(file.buffer);
+  } catch (err: unknown) {
+    const msg = (err as Error)?.message ?? 'Could not parse the uploaded email';
+    res.status(400).json({ error: `Could not parse the uploaded email: ${msg}`, code: 'PARSE_ERROR' });
+    return;
+  }
+
+  const source = sanitizeSource(
+    typeof req.body.source === 'string' && req.body.source.trim() ? req.body.source : file.originalname,
+  );
+  const listId = typeof req.body.list_id === 'string' && req.body.list_id ? req.body.list_id : undefined;
+
+  const sourceTag = `source:${source}`;
+  const items = parsed.indicators.map((f) => ({ type: f.type, value: f.value, tags: [sourceTag, ...f.tags] }));
+
+  const byType: Record<string, number> = {};
+  for (const f of parsed.indicators) byType[f.type] = (byType[f.type] ?? 0) + 1;
+
+  if (items.length === 0) {
+    res.json({ source, found: 0, created: 0, already_existed: 0, by_type: byType, results: [], email: { from: parsed.from, subject: parsed.subject, attachmentCount: parsed.attachmentCount } });
+    return;
+  }
+
+  const result = await repo.addIndicatorsManually(orgId, items, req.user!.sub, listId, 'import');
+
+  res.status(201).json({
+    source,
+    found: items.length,
+    created: result.created,
+    already_existed: result.already_existed,
+    by_type: byType,
+    email: { from: parsed.from, subject: parsed.subject, attachmentCount: parsed.attachmentCount },
+    results: result.results.map((r) => ({
+      type: r.indicator.type,
+      value: r.indicator.value,
+      tags: r.indicator.tags,
+      verdict: r.indicator.verdict,
+      tlp: r.indicator.tlp,
+      wasNew: r.wasNew,
+    })),
+  });
+
+  for (const r of result.results) {
+    if (r.wasNew && ENRICHABLE_TYPES.includes(r.indicator.type)) {
+      runIndicatorEnrichment(r.indicator.id, orgId).catch(() => {});
+    }
+  }
 });
 
 router.get('/export', authenticate, async (req: Request, res: Response) => {

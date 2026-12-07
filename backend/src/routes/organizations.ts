@@ -104,7 +104,7 @@ router.get('/me/api-keys', authenticate, requireRole('incident_commander'), asyn
   const orgId = req.user!.org_id;
   if (!orgId) { res.status(400).json({ error: 'No org', code: 'NO_ORG' }); return; }
   const { pool } = await import('../db/pool');
-  const SERVICES = ['virustotal', 'abuseipdb', 'shodan', 'anthropic'];
+  const SERVICES = ['virustotal', 'abuseipdb', 'shodan', 'anthropic', 'hybrid_analysis', 'abusech'];
   const result = await pool.query(
     `SELECT service, api_key FROM org_api_keys WHERE org_id = $1`,
     [orgId],
@@ -125,7 +125,7 @@ router.get('/me/api-keys', authenticate, requireRole('incident_commander'), asyn
 router.put('/me/api-keys/:service', authenticate, requireRole('incident_commander'), async (req: Request, res: Response) => {
   const orgId = req.user!.org_id;
   if (!orgId) { res.status(400).json({ error: 'No org', code: 'NO_ORG' }); return; }
-  const service = z.enum(['virustotal', 'abuseipdb', 'shodan', 'anthropic']).parse(req.params.service);
+  const service = z.enum(['virustotal', 'abuseipdb', 'shodan', 'anthropic', 'hybrid_analysis', 'abusech']).parse(req.params.service);
   const { api_key } = z.object({ api_key: z.string().min(1) }).parse(req.body);
   const { pool } = await import('../db/pool');
   await pool.query(
@@ -150,7 +150,7 @@ router.delete('/me/api-keys/:service', authenticate, requireRole('incident_comma
 router.post('/me/api-keys/:service/test', authenticate, requireRole('incident_commander'), async (req: Request, res: Response) => {
   const orgId = req.user!.org_id;
   if (!orgId) { res.status(400).json({ error: 'No org', code: 'NO_ORG' }); return; }
-  const service = z.enum(['virustotal', 'abuseipdb', 'shodan', 'anthropic']).parse(req.params.service);
+  const service = z.enum(['virustotal', 'abuseipdb', 'shodan', 'anthropic', 'hybrid_analysis', 'abusech']).parse(req.params.service);
   const { pool } = await import('../db/pool');
   const keyResult = await pool.query(
     `SELECT api_key FROM org_api_keys WHERE org_id = $1 AND service = $2`,
@@ -164,6 +164,8 @@ router.post('/me/api-keys/:service/test', authenticate, requireRole('incident_co
   try {
     let testUrl: string;
     let headers: Record<string, string> = {};
+    let method = 'GET';
+    let body: string | undefined;
     if (service === 'virustotal') {
       testUrl = 'https://www.virustotal.com/api/v3/ip_addresses/8.8.8.8';
       headers = { 'x-apikey': key };
@@ -173,10 +175,18 @@ router.post('/me/api-keys/:service/test', authenticate, requireRole('incident_co
     } else if (service === 'anthropic') {
       testUrl = 'https://api.anthropic.com/v1/models';
       headers = { 'x-api-key': key, 'anthropic-version': '2023-06-01' };
+    } else if (service === 'hybrid_analysis') {
+      testUrl = 'https://hybrid-analysis.com/api/v2/key/current';
+      headers = { 'api-key': key, 'User-Agent': 'Falcon Sandbox' };
+    } else if (service === 'abusech') {
+      testUrl = 'https://threatfox-api.abuse.ch/api/v1/';
+      headers = { 'Auth-Key': key, 'Content-Type': 'application/json' };
+      method = 'POST';
+      body = JSON.stringify({ query: 'get_iocs', days: 1 });
     } else {
       testUrl = `https://api.shodan.io/api-info?key=${encodeURIComponent(key)}`;
     }
-    const resp = await fetch(testUrl, { headers });
+    const resp = await fetch(testUrl, { method, headers, body });
     if (resp.ok) {
       res.json({ success: true, message: 'API key is valid' });
     } else {
@@ -266,7 +276,7 @@ router.get('/:id/api-keys', authenticate, requireRole('incident_commander'), asy
   const orgId = req.user!.role === 'platform_admin' ? req.params.id : req.user!.org_id;
   if (!orgId) { res.status(400).json({ error: 'No org', code: 'NO_ORG' }); return; }
   const { pool } = await import('../db/pool');
-  const SERVICES = ['virustotal', 'abuseipdb', 'shodan', 'anthropic'];
+  const SERVICES = ['virustotal', 'abuseipdb', 'shodan', 'anthropic', 'hybrid_analysis', 'abusech'];
   const result = await pool.query(
     `SELECT service, api_key FROM org_api_keys WHERE org_id = $1`,
     [orgId],
@@ -287,7 +297,7 @@ router.get('/:id/api-keys', authenticate, requireRole('incident_commander'), asy
 router.put('/:id/api-keys/:service', authenticate, requireRole('incident_commander'), async (req: Request, res: Response) => {
   const orgId = req.user!.role === 'platform_admin' ? req.params.id : req.user!.org_id;
   if (!orgId) { res.status(400).json({ error: 'No org', code: 'NO_ORG' }); return; }
-  const service = z.enum(['virustotal', 'abuseipdb', 'shodan', 'anthropic']).parse(req.params.service);
+  const service = z.enum(['virustotal', 'abuseipdb', 'shodan', 'anthropic', 'hybrid_analysis', 'abusech']).parse(req.params.service);
   const { api_key } = z.object({ api_key: z.string().min(1) }).parse(req.body);
   const { pool } = await import('../db/pool');
   await pool.query(
@@ -311,7 +321,7 @@ router.delete('/:id/api-keys/:service', authenticate, requireRole('incident_comm
 router.post('/:id/api-keys/:service/test', authenticate, requireRole('incident_commander'), async (req: Request, res: Response) => {
   const orgId = req.user!.role === 'platform_admin' ? req.params.id : req.user!.org_id;
   if (!orgId) { res.status(400).json({ error: 'No org', code: 'NO_ORG' }); return; }
-  const service = z.enum(['virustotal', 'abuseipdb', 'shodan', 'anthropic']).parse(req.params.service);
+  const service = z.enum(['virustotal', 'abuseipdb', 'shodan', 'anthropic', 'hybrid_analysis', 'abusech']).parse(req.params.service);
   const { pool } = await import('../db/pool');
   const keyResult = await pool.query(
     `SELECT api_key FROM org_api_keys WHERE org_id = $1 AND service = $2`,
@@ -325,6 +335,8 @@ router.post('/:id/api-keys/:service/test', authenticate, requireRole('incident_c
   try {
     let testUrl: string;
     let headers: Record<string, string> = {};
+    let method = 'GET';
+    let body: string | undefined;
     if (service === 'virustotal') {
       testUrl = 'https://www.virustotal.com/api/v3/ip_addresses/8.8.8.8';
       headers = { 'x-apikey': key };
@@ -334,10 +346,18 @@ router.post('/:id/api-keys/:service/test', authenticate, requireRole('incident_c
     } else if (service === 'anthropic') {
       testUrl = 'https://api.anthropic.com/v1/models';
       headers = { 'x-api-key': key, 'anthropic-version': '2023-06-01' };
+    } else if (service === 'hybrid_analysis') {
+      testUrl = 'https://hybrid-analysis.com/api/v2/key/current';
+      headers = { 'api-key': key, 'User-Agent': 'Falcon Sandbox' };
+    } else if (service === 'abusech') {
+      testUrl = 'https://threatfox-api.abuse.ch/api/v1/';
+      headers = { 'Auth-Key': key, 'Content-Type': 'application/json' };
+      method = 'POST';
+      body = JSON.stringify({ query: 'get_iocs', days: 1 });
     } else {
       testUrl = `https://api.shodan.io/api-info?key=${encodeURIComponent(key)}`;
     }
-    const resp = await fetch(testUrl, { headers });
+    const resp = await fetch(testUrl, { method, headers, body });
     if (resp.ok) {
       res.json({ success: true, message: 'API key is valid' });
     } else {
