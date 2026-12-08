@@ -58,11 +58,34 @@ app.use(helmet({
   contentSecurityPolicy: false, // Disabled — frontend served separately
 }));
 
-// CORS — support comma-separated origins in FRONTEND_URL
-const allowedOrigins = config.FRONTEND_URL.split(',').map((s) => s.trim());
+// CORS — support comma-separated origins in FRONTEND_URL, plus local dev
+// origins and any Tailscale MagicDNS origin (*.ts.net / *.tailscale.net,
+// any port), since those are reached over a tailnet rather than FRONTEND_URL.
+const allowedOrigins = [
+  ...config.FRONTEND_URL.split(',').map((s) => s.trim()).filter(Boolean),
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+];
+console.log('CORS allowed origins:', allowedOrigins, '(plus any *.ts.net / *.tailscale.net origin, any port)');
+
+function isTailscaleOrigin(hostname: string): boolean {
+  return hostname === 'ts.net' || hostname.endsWith('.ts.net')
+    || hostname === 'tailscale.net' || hostname.endsWith('.tailscale.net');
+}
+
+function isAllowedOrigin(origin: string): boolean {
+  if (allowedOrigins.includes(origin)) return true;
+  try {
+    return isTailscaleOrigin(new URL(origin).hostname);
+  } catch {
+    return false;
+  }
+}
+
 app.use(cors({
   origin: (origin, cb) => {
-    if (!origin || allowedOrigins.includes(origin)) cb(null, true);
+    console.log('CORS request origin:', origin);
+    if (!origin || isAllowedOrigin(origin)) cb(null, true);
     else cb(new Error('Not allowed by CORS'));
   },
   credentials: true,
