@@ -8,6 +8,27 @@ import { queryAbuseCh, AbuseChResult } from './abuseCh';
 import { emitToIncident } from '../../socket';
 import { recordCustody } from '../../repositories/custodyRepository';
 
+// Builds a one-line summary that names which sub-service(s) hit and the
+// specifics they found (ThreatFox's threat type, MalwareBazaar's malware
+// family), rather than just a bare hit count — the raw_result has this detail
+// already, but it shouldn't take expanding "Show raw" to see it.
+function summarizeAbuseCh(result: AbuseChResult, hits: number): string {
+  if (hits === 0) return 'abuse.ch: no hits found';
+  const parts: string[] = [];
+  if (result.urlhaus && result.urlhaus.url_count > 0) {
+    parts.push(`URLhaus: ${result.urlhaus.url_count} malicious URL(s) on record`);
+  }
+  if (result.threatfox && result.threatfox.matches > 0) {
+    const types = result.threatfox.threat_types.length > 0 ? ` (${result.threatfox.threat_types.join(', ')})` : '';
+    parts.push(`ThreatFox: ${result.threatfox.matches} match(es)${types}`);
+  }
+  if (result.malwarebazaar?.found) {
+    const sig = result.malwarebazaar.signature ? ` — ${result.malwarebazaar.signature}` : '';
+    parts.push(`MalwareBazaar: known malware sample${sig}`);
+  }
+  return `abuse.ch: ${parts.join('; ')}`;
+}
+
 function isPrivateIP(ip: string): boolean {
   const parts = ip.split('.').map(Number);
   if (parts.length !== 4 || parts.some(isNaN)) return false;
@@ -184,7 +205,7 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
           source: 'abusech',
           verdict: abusechVerdict,
           raw_result: abusechResult as unknown as Record<string, unknown>,
-          summary: hits > 0 ? `abuse.ch: ${hits} hit(s) across URLhaus/ThreatFox/MalwareBazaar` : 'abuse.ch: no hits found',
+          summary: summarizeAbuseCh(abusechResult, hits),
         });
       } else {
         await recordEnrichment({ entity_id: entityId, source: 'abusech', summary: 'Skipped: no result returned', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
