@@ -14,6 +14,18 @@ export async function getEntityById(id: string): Promise<Entity | null> {
   return result.rows[0] ?? null;
 }
 
+// Entities have no uniqueness constraint in the schema (unlike the org-wide
+// indicators table), so bulk/extraction imports need to check for an
+// existing match themselves to avoid creating duplicate rows for the same
+// IOC within one incident.
+export async function findEntityByTypeValue(incidentId: string, type: string, value: string): Promise<Entity | null> {
+  const result = await pool.query(
+    'SELECT * FROM entities WHERE incident_id = $1 AND type = $2 AND value = $3 LIMIT 1',
+    [incidentId, type, value],
+  );
+  return result.rows[0] ?? null;
+}
+
 export async function getEntityWithMappings(id: string): Promise<unknown | null> {
   const entityResult = await pool.query('SELECT * FROM entities WHERE id = $1', [id]);
   if (!entityResult.rows[0]) return null;

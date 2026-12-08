@@ -66,8 +66,8 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
 
   const enrichmentData: Record<string, unknown> = {};
 
-  // VirusTotal — ip, domain, hostname
-  if (keys['virustotal'] && ['ip', 'domain', 'hostname'].includes(entity.type)) {
+  // VirusTotal — ip, domain, hostname, file (hash), url
+  if (keys['virustotal'] && ['ip', 'domain', 'hostname', 'file', 'url'].includes(entity.type)) {
     try {
       const vtResult = await queryVirusTotal(keys['virustotal'], entity.type, entity.value);
       if (vtResult) {
@@ -87,7 +87,7 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
       const msg = err instanceof Error ? err.message : String(err);
       await recordEnrichment({ entity_id: entityId, source: 'virustotal', summary: `Failed: ${msg}` });
     }
-  } else if (!keys['virustotal'] && ['ip', 'domain', 'hostname'].includes(entity.type)) {
+  } else if (!keys['virustotal'] && ['ip', 'domain', 'hostname', 'file', 'url'].includes(entity.type)) {
     await recordEnrichment({ entity_id: entityId, source: 'virustotal', summary: 'Skipped: no API key configured', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
   }
 
@@ -258,8 +258,10 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
     if (abusechTyped?.malwarebazaar?.found != null) tiFields['ti_abusech_malwarebazaar_hit'] = abusechTyped.malwarebazaar.found;
     if (abusechTyped?.threatfox?.matches != null) tiFields['ti_abusech_threatfox_hits'] = abusechTyped.threatfox.matches;
   } else if (entity.type === 'hostname') {
-    if (shodanTyped?.ports != null) tiFields['ti_ports'] = shodanTyped.ports.join(', ');
-    if (shodanTyped?.org != null) tiFields['ti_org'] = shodanTyped.org;
+    // Shodan is IP-only (its host lookup takes an address, not a hostname —
+    // see shodan.ts) so it never runs here; VirusTotal does.
+    if (vtTyped?.malicious != null) tiFields['ti_vt_malicious'] = vtTyped.malicious;
+    if (vtTyped?.suspicious != null) tiFields['ti_vt_suspicious'] = vtTyped.suspicious;
     if (abusechTyped?.urlhaus?.url_count != null) tiFields['ti_abusech_urlhaus_hits'] = abusechTyped.urlhaus.url_count;
     if (abusechTyped?.threatfox?.matches != null) tiFields['ti_abusech_threatfox_hits'] = abusechTyped.threatfox.matches;
   }

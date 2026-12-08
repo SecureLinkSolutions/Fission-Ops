@@ -2,10 +2,12 @@ import { Router, Request, Response } from 'express';
 import { authenticate } from '../middleware/auth';
 import { requireRole } from '../middleware/rbac';
 import { auditLog } from '../middleware/audit';
+import { uploadSingleFile } from '../middleware/uploadSingleFile';
 import { createEntitySchema } from '../schemas/entity';
 import * as repo from '../repositories/entityRepository';
 import * as incidentRepo from '../repositories/incidentRepository';
 import { runEnrichment } from '../services/enrichment/enrichmentService';
+import { extractIndicatorsFromUpload } from '../services/iocFileExtraction';
 import { getEnrichmentHistory, recordEnrichment } from '../repositories/enrichmentHistoryRepository';
 import * as checklistRepo from '../repositories/checklistRepository';
 import { logAudit } from '../repositories/auditRepository';
@@ -130,6 +132,110 @@ router.post('/bulk', authenticate, requireRole('analyst'), async (req: Request, 
   }
 });
 
+function sanitizeSource(source: string): string {
+  return source.replace(/[\r\n\t]/g, ' ').trim().slice(0, 200);
+}
+
+// Pulls IOCs out of pasted text or an uploaded document/email and creates
+// entities for them on this incident directly — the same extraction engine
+// as the org-wide Indicator Library's /indicators/extract, but scoped to one
+// incident so results show up immediately as entities (and still flow into
+// the indicator library automatically, same as any other entity creation).
+router.post('/extract', authenticate, requireRole('analyst'), uploadSingleFile, async (req: Request, res: Response) => {
+  const incident = await incidentRepo.getIncidentById(req.params.incidentId);
+  if (!incident) {
+    res.status(404).json({ error: 'Incident not found', code: 'NOT_FOUND' });
+    return;
+  }
+
+  const file = req.file;
+  const pastedText = typeof req.body.text === 'string' ? req.body.text : undefined;
+  if (!file && !pastedText) {
+    res.status(400).json({ error: 'Provide a file or pasted text', code: 'NO_INPUT' });
+    return;
+  }
+
+  let extraction: Awaited<ReturnType<typeof extractIndicatorsFromUpload>>;
+  try {
+    extraction = await extractIndicatorsFromUpload(file, pastedText);
+  } catch (err: unknown) {
+    const msg = (err as Error)?.message ?? 'Could not read the document';
+    res.status(400).json({ error: `Could not parse the uploaded document: ${msg}`, code: 'PARSE_ERROR' });
+    return;
+  }
+
+  const source = sanitizeSource(
+    typeof req.body.source === 'string' && req.body.source.trim()
+      ? req.body.source
+      : (file ? file.originalname : 'Pasted text'),
+  );
+
+  const byType: Record<string, number> = {};
+  for (const f of extraction.indicators) byType[f.type] = (byType[f.type] ?? 0) + 1;
+
+  if (extraction.indicators.length === 0) {
+    res.json({ source, found: 0, created: 0, already_existed: 0, by_type: byType, results: [], email: extraction.email });
+    return;
+  }
+
+  const created: Entity[] = [];
+  const results: { type: string; value: string; tags: string[]; wasNew: boolean; entityId: string }[] = [];
+  let alreadyExisted = 0;
+
+  for (const item of extraction.indicators) {
+    const tags = [`source:${source}`, ...item.tags];
+    const existing = await repo.findEntityByTypeValue(req.params.incidentId, item.type, item.value);
+    if (existing) {
+      alreadyExisted++;
+      results.push({ type: item.type, value: item.value, tags, wasNew: false, entityId: existing.id });
+      continue;
+    }
+    try {
+      const entity = await repo.createEntity({
+        type: item.type,
+        value: item.value,
+        notes: `Imported from ${source}`,
+        incident_id: req.params.incidentId,
+        created_by: req.user!.sub,
+      });
+      created.push(entity);
+      results.push({ type: item.type, value: item.value, tags, wasNew: true, entityId: entity.id });
+    } catch {
+      // Insert failed for this one row (e.g. a value too long) — skip it
+      // rather than failing the whole batch; it just won't appear below.
+    }
+  }
+
+  res.status(201).json({
+    source,
+    found: extraction.indicators.length,
+    created: created.length,
+    already_existed: alreadyExisted,
+    by_type: byType,
+    email: extraction.email,
+    results,
+  });
+
+  if (created.length > 0) {
+    logAudit({
+      user_id: req.user!.sub,
+      user_email: req.user!.email,
+      action: 'BULK_CREATE',
+      resource_type: 'entity',
+      resource_id: req.params.incidentId,
+      new_values: { count: created.length, entity_ids: created.map((e) => e.id), source },
+      ip_address: req.ip,
+    }).catch(() => {});
+
+    if (req.user!.org_id) {
+      for (const entity of created) {
+        runEnrichment(entity.id, req.user!.org_id).catch(() => {});
+        syncEntityToIndicatorLibrary(entity, req.params.incidentId, req.user!.org_id).catch(() => {});
+      }
+    }
+    emitToIncident(req.params.incidentId, 'entity:bulk_created', { count: created.length });
+  }
+});
 
 router.post('/:id/enrich', authenticate, requireRole('analyst'), async (req: Request, res: Response) => {
   const entity = await repo.getEntityById(req.params.id);

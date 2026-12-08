@@ -1,6 +1,5 @@
 import { useState, useRef } from 'react';
 import { apiClient } from '../api/client';
-import { EntityType } from '../types';
 import { addToast } from './ToastContainer';
 
 interface Props {
@@ -8,22 +7,22 @@ interface Props {
   onImported: () => void;
 }
 
-const VALID_TYPES: EntityType[] = ['hostname', 'ip', 'email', 'domain', 'account', 'file', 'process', 'registry', 'certificate', 'url', 'custom'];
-
-interface ParsedRow {
+interface ExtractResultItem {
   type: string;
   value: string;
-  notes?: string;
-  valid: boolean;
-  error?: string;
+  tags: string[];
+  wasNew: boolean;
+  entityId: string;
 }
 
-interface BulkResult {
-  created: unknown[];
-  errors: { index: number; value: string; error: string }[];
-  total: number;
-  succeeded: number;
-  failed: number;
+interface ExtractResponse {
+  source: string;
+  found: number;
+  created: number;
+  already_existed: number;
+  by_type: Record<string, number>;
+  results: ExtractResultItem[];
+  email?: { from: string | null; subject: string | null; attachmentCount: number };
 }
 
 const s: Record<string, React.CSSProperties> = {
@@ -45,10 +44,11 @@ const s: Record<string, React.CSSProperties> = {
   footer: { padding: '14px 20px', borderTop: '1px solid #30363d', display: 'flex', justifyContent: 'flex-end', gap: '10px' },
   closeBtn: { background: 'transparent', border: 'none', color: '#8b949e', fontSize: '18px', cursor: 'pointer', lineHeight: 1 },
   textarea: {
-    width: '100%', minHeight: '160px', background: '#0d1117', border: '1px solid #30363d',
+    width: '100%', minHeight: '140px', background: '#0d1117', border: '1px solid #30363d',
     borderRadius: '6px', padding: '10px 12px', color: '#e6edf3', fontSize: '13px', fontFamily: 'monospace',
-    resize: 'vertical' as const, outline: 'none', boxSizing: 'border-box' as const,
+    resize: 'vertical' as const, outline: 'none', boxSizing: 'border-box' as const, marginBottom: '10px',
   },
+  input: { background: '#0d1117', border: '1px solid #30363d', borderRadius: '6px', padding: '8px 12px', color: '#e6edf3', fontSize: '13px', outline: 'none' },
   hint: { color: '#8b949e', fontSize: '12px', marginTop: '8px', lineHeight: 1.6 },
   btnPrimary: { background: '#238636', border: 'none', borderRadius: '6px', padding: '8px 18px', color: '#fff', fontSize: '13px', fontWeight: 600, cursor: 'pointer' },
   btnSecondary: { background: 'transparent', border: '1px solid #30363d', borderRadius: '6px', padding: '8px 18px', color: '#8b949e', fontSize: '13px', cursor: 'pointer' },
@@ -56,70 +56,29 @@ const s: Record<string, React.CSSProperties> = {
   th: { textAlign: 'left' as const, color: '#8b949e', fontWeight: 600, padding: '6px 8px', borderBottom: '1px solid #30363d', textTransform: 'uppercase' as const, fontSize: '10px' },
   td: { padding: '6px 8px', borderBottom: '1px solid #21262d', color: '#e6edf3', fontFamily: 'monospace' },
   fileBtn: { background: '#21262d', border: '1px solid #30363d', borderRadius: '6px', padding: '7px 14px', color: '#c9d1d9', fontSize: '12px', cursor: 'pointer' },
+  dropzone: {
+    border: '1px dashed #30363d', borderRadius: '8px', padding: '16px', textAlign: 'center' as const,
+    cursor: 'pointer', marginBottom: '10px', fontSize: '12px', color: '#8b949e',
+  },
 };
-
-function parseCsvLine(line: string): string[] {
-  const fields: string[] = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
-      else if (ch === '"') { inQuotes = false; }
-      else { cur += ch; }
-    } else {
-      if (ch === '"') inQuotes = true;
-      else if (ch === ',') { fields.push(cur); cur = ''; }
-      else cur += ch;
-    }
-  }
-  fields.push(cur);
-  return fields.map((f) => f.trim());
-}
-
-function parseInput(raw: string): ParsedRow[] {
-  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
-  if (lines.length === 0) return [];
-
-  // Detect and skip a header row (e.g. "type,value,notes")
-  const first = parseCsvLine(lines[0]).map((f) => f.toLowerCase());
-  const startIdx = first[0] === 'type' && first[1] === 'value' ? 1 : 0;
-
-  const rows: ParsedRow[] = [];
-  for (let i = startIdx; i < lines.length; i++) {
-    const fields = parseCsvLine(lines[i]);
-    const type = (fields[0] ?? '').toLowerCase();
-    const value = fields[1] ?? '';
-    const notes = fields[2] || undefined;
-
-    if (!type && !value) continue;
-
-    if (!VALID_TYPES.includes(type as EntityType)) {
-      rows.push({ type, value, notes, valid: false, error: `Unknown type "${type}"` });
-    } else if (!value) {
-      rows.push({ type, value, notes, valid: false, error: 'Missing value' });
-    } else if (value.length > 255) {
-      rows.push({ type, value, notes, valid: false, error: 'Value too long (max 255 chars)' });
-    } else {
-      rows.push({ type, value, notes, valid: true });
-    }
-  }
-  return rows;
-}
 
 export default function BulkEntityImport({ incidentId, onImported }: Props) {
   const [open, setOpen] = useState(false);
-  const [raw, setRaw] = useState('');
-  const [rows, setRows] = useState<ParsedRow[]>([]);
+  const [file, setFile] = useState<File | null>(null);
+  const [text, setText] = useState('');
+  const [source, setSource] = useState('');
+  const [dragOver, setDragOver] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [result, setResult] = useState<BulkResult | null>(null);
+  const [result, setResult] = useState<ExtractResponse | null>(null);
+  const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   function reset() {
-    setRaw('');
-    setRows([]);
+    setFile(null);
+    setText('');
+    setSource('');
     setResult(null);
+    setError('');
   }
 
   function close() {
@@ -127,68 +86,56 @@ export default function BulkEntityImport({ incidentId, onImported }: Props) {
     reset();
   }
 
-  function handleParse() {
-    setRows(parseInput(raw));
-    setResult(null);
-  }
-
   function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = String(reader.result ?? '');
-      setRaw(text);
-      setRows(parseInput(text));
-      setResult(null);
-    };
-    reader.readAsText(file);
+    const f = e.target.files?.[0];
+    if (f) setFile(f);
     e.target.value = '';
   }
 
+  function handleDrop(e: React.DragEvent) {
+    e.preventDefault();
+    setDragOver(false);
+    const f = e.dataTransfer.files?.[0];
+    if (f) setFile(f);
+  }
+
   async function handleImport() {
-    const validRows = rows.filter((r) => r.valid);
-    if (validRows.length === 0) return;
+    if (!file && !text.trim()) return;
     setImporting(true);
+    setError('');
     try {
-      const res = await apiClient.post<BulkResult>(`/incidents/${incidentId}/entities/bulk`, {
-        entities: validRows.map((r) => ({ type: r.type, value: r.value, notes: r.notes })),
+      const formData = new FormData();
+      if (file) formData.append('file', file);
+      else formData.append('text', text);
+      if (source.trim()) formData.append('source', source.trim());
+
+      const res = await apiClient.post<ExtractResponse>(`/incidents/${incidentId}/entities/extract`, formData, {
+        headers: { 'Content-Type': undefined },
       });
       setResult(res.data);
       onImported();
-      if (res.data.failed === 0) {
+      if (res.data.found > 0) {
         addToast({
           id: Date.now().toString(),
           type: 'info',
-          title: 'Bulk Import Complete',
-          body: `${res.data.succeeded} entities created.`,
+          title: 'Import Complete',
+          body: `${res.data.created} new entit${res.data.created === 1 ? 'y' : 'ies'}, ${res.data.already_existed} already in this incident.`,
           read: false,
           created_at: new Date().toISOString(),
         });
       }
     } catch (err: unknown) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const msg = (err as any)?.response?.data?.error ?? 'Bulk import failed';
-      addToast({
-        id: Date.now().toString(),
-        type: 'error',
-        title: 'Bulk Import Failed',
-        body: msg,
-        read: false,
-        created_at: new Date().toISOString(),
-      });
+      setError((err as any)?.response?.data?.error ?? 'Import failed');
     } finally {
       setImporting(false);
     }
   }
 
-  const validCount = rows.filter((r) => r.valid).length;
-  const invalidCount = rows.length - validCount;
-
   if (!open) {
     return (
       <button type="button" style={s.fileBtn} onClick={() => setOpen(true)}>
-        ⇪ Bulk Import
+        ⇪ Import IOCs
       </button>
     );
   }
@@ -197,92 +144,85 @@ export default function BulkEntityImport({ incidentId, onImported }: Props) {
     <div style={s.overlay} onClick={close}>
       <div style={s.modal} onClick={(e) => e.stopPropagation()}>
         <div style={s.header}>
-          <span style={s.title}>Bulk Import Entities</span>
+          <span style={s.title}>Import IOCs as Entities</span>
           <button type="button" style={s.closeBtn} onClick={close}>✕</button>
         </div>
         <div style={s.body}>
-          {!result && (
+          {!result ? (
             <>
-              <textarea
-                style={s.textarea}
-                value={raw}
-                onChange={(e) => { setRaw(e.target.value); setRows([]); }}
-                placeholder={'type,value,notes\nip,192.168.1.50,Suspicious beacon\ndomain,evil-domain.com,\nfile,malware.exe,Dropped by phishing email'}
-              />
-              <div style={s.hint}>
-                One entity per line: <code>type,value,notes</code> (notes optional). Valid types: {VALID_TYPES.join(', ')}.
-                {' '}A header row is auto-detected and skipped.
-              </div>
-              <div style={{ display: 'flex', gap: '10px', marginTop: '12px', alignItems: 'center' }}>
-                <input ref={fileInputRef} type="file" accept=".csv,text/csv,text/plain" onChange={handleFileSelect} style={{ display: 'none' }} />
-                <button type="button" style={s.fileBtn} onClick={() => fileInputRef.current?.click()}>
-                  Upload CSV File
-                </button>
-                <button type="button" style={s.btnSecondary} onClick={handleParse} disabled={!raw.trim()}>
-                  Preview
-                </button>
+              <div
+                style={{ ...s.dropzone, borderColor: dragOver ? '#58a6ff' : '#30363d', background: dragOver ? '#58a6ff11' : 'transparent' }}
+                onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={handleDrop}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".txt,.csv,.log,.eml,.msg,.pdf,.docx"
+                  onChange={handleFileSelect}
+                  style={{ display: 'none' }}
+                />
+                {file ? <>📄 {file.name} <span style={{ color: '#58a6ff' }}>(click to change)</span></> : 'Drop a report, CSV, email (.eml/.msg) or document here, or click to browse'}
               </div>
 
-              {rows.length > 0 && (
-                <div style={{ marginTop: '16px' }}>
-                  <div style={{ display: 'flex', gap: '12px', marginBottom: '10px', fontSize: '12px' }}>
-                    <span style={{ color: '#3fb950' }}>{validCount} valid</span>
-                    {invalidCount > 0 && <span style={{ color: '#f85149' }}>{invalidCount} invalid (will be skipped)</span>}
-                  </div>
-                  <div style={{ maxHeight: '260px', overflowY: 'auto', border: '1px solid #21262d', borderRadius: '6px' }}>
-                    <table style={s.table}>
-                      <thead>
-                        <tr>
-                          <th style={s.th}>Type</th>
-                          <th style={s.th}>Value</th>
-                          <th style={s.th}>Notes</th>
-                          <th style={s.th}>Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {rows.map((r, i) => (
-                          <tr key={i}>
-                            <td style={s.td}>{r.type}</td>
-                            <td style={s.td}>{r.value}</td>
-                            <td style={{ ...s.td, color: '#8b949e' }}>{r.notes ?? '—'}</td>
-                            <td style={s.td}>
-                              {r.valid
-                                ? <span style={{ color: '#3fb950' }}>✓ OK</span>
-                                : <span style={{ color: '#f85149' }} title={r.error}>✕ {r.error}</span>}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+              <textarea
+                style={{ ...s.textarea, opacity: file ? 0.5 : 1 }}
+                value={text}
+                disabled={!!file}
+                onChange={(e) => setText(e.target.value)}
+                placeholder={'Or paste text here — IPs, domains, URLs, emails and file hashes are pulled out automatically, including defanged notation like hxxp:// or evil[.]com'}
+              />
+
+              <input
+                style={{ ...s.input, width: '100%', boxSizing: 'border-box' as const }}
+                value={source}
+                onChange={(e) => setSource(e.target.value)}
+                placeholder={`Source (defaults to ${file ? file.name : '"Pasted text"'})`}
+              />
+
+              <div style={s.hint}>
+                A dropped .eml or Outlook .msg is parsed as a real email (sender, body, attachment hashes). Anything already an entity on this incident is reported as a duplicate, not re-added — and every new entity still runs through enrichment and joins the cross-incident Indicator Library automatically, same as adding one by hand.
+              </div>
+
+              {error && <div style={{ color: '#f85149', fontSize: '12px', marginTop: '10px' }}>{error}</div>}
+            </>
+          ) : (
+            <div>
+              <div style={{ fontSize: '13px', color: '#e6edf3', marginBottom: result.email ? '6px' : '14px' }}>
+                Found <strong>{result.found}</strong> indicator{result.found === 1 ? '' : 's'} in <strong>{result.source}</strong>
+                {result.found > 0 && (
+                  <> — <span style={{ color: '#3fb950' }}>{result.created} new</span>, <span style={{ color: '#d29922' }}>{result.already_existed} already in this incident</span></>
+                )}
+              </div>
+              {result.email && (
+                <div style={{ fontSize: '12px', color: '#8b949e', marginBottom: '14px' }}>
+                  From: <strong>{result.email.from ?? 'unknown'}</strong>
+                  {result.email.subject && <> — "{result.email.subject}"</>}
+                  {' '}— {result.email.attachmentCount} attachment{result.email.attachmentCount === 1 ? '' : 's'}
                 </div>
               )}
-            </>
-          )}
-
-          {result && (
-            <div>
-              <div style={{ fontSize: '14px', fontWeight: 600, color: '#e6edf3', marginBottom: '10px' }}>
-                Import Complete
-              </div>
-              <div style={{ display: 'flex', gap: '16px', marginBottom: '14px' }}>
-                <span style={{ color: '#3fb950', fontSize: '13px' }}>{result.succeeded} created</span>
-                {result.failed > 0 && <span style={{ color: '#f85149', fontSize: '13px' }}>{result.failed} failed</span>}
-              </div>
-              {result.errors.length > 0 && (
-                <div style={{ maxHeight: '200px', overflowY: 'auto', border: '1px solid #21262d', borderRadius: '6px' }}>
+              {result.results.length > 0 && (
+                <div style={{ maxHeight: '320px', overflowY: 'auto', border: '1px solid #21262d', borderRadius: '6px' }}>
                   <table style={s.table}>
                     <thead>
                       <tr>
+                        <th style={s.th}>Type</th>
                         <th style={s.th}>Value</th>
-                        <th style={s.th}>Error</th>
+                        <th style={s.th}>Status</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {result.errors.map((e, i) => (
+                      {result.results.map((r, i) => (
                         <tr key={i}>
-                          <td style={s.td}>{e.value}</td>
-                          <td style={{ ...s.td, color: '#f85149' }}>{e.error}</td>
+                          <td style={s.td}>{r.type}</td>
+                          <td style={s.td}>{r.value}</td>
+                          <td style={s.td}>
+                            {r.wasNew
+                              ? <span style={{ color: '#3fb950' }}>✓ new</span>
+                              : <span style={{ color: '#8b949e' }}>already in incident</span>}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -300,11 +240,11 @@ export default function BulkEntityImport({ incidentId, onImported }: Props) {
               <button type="button" style={s.btnSecondary} onClick={close}>Cancel</button>
               <button
                 type="button"
-                style={{ ...s.btnPrimary, opacity: validCount === 0 || importing ? 0.6 : 1, cursor: validCount === 0 || importing ? 'not-allowed' : 'pointer' }}
+                style={{ ...s.btnPrimary, opacity: importing || (!file && !text.trim()) ? 0.6 : 1, cursor: importing || (!file && !text.trim()) ? 'not-allowed' : 'pointer' }}
                 onClick={handleImport}
-                disabled={validCount === 0 || importing}
+                disabled={importing || (!file && !text.trim())}
               >
-                {importing ? 'Importing…' : `Import ${validCount || ''} ${validCount === 1 ? 'Entity' : 'Entities'}`}
+                {importing ? 'Importing…' : 'Extract & Import'}
               </button>
             </>
           )}

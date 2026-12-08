@@ -10,6 +10,39 @@ interface Props {
 
 const ENTITY_TYPES: EntityType[] = ['hostname', 'ip', 'email', 'domain', 'account', 'file', 'process', 'registry', 'certificate', 'url', 'custom'];
 
+// There's no separate "hash" entity type — a file is identified by its
+// MD5/SHA1/SHA256 hash, so that hash IS the `file` type's value. Label and
+// placeholder spell that out, since "file" alone reads as a filename/path.
+const TYPE_OPTION_LABELS: Record<EntityType, string> = {
+  hostname: 'Hostname',
+  ip: 'IP Address',
+  email: 'Email',
+  domain: 'Domain',
+  account: 'Account',
+  file: 'File / Hash (MD5, SHA1, SHA256)',
+  process: 'Process',
+  registry: 'Registry Key',
+  certificate: 'Certificate',
+  url: 'URL',
+  custom: 'Custom',
+};
+
+const VALUE_PLACEHOLDERS: Partial<Record<EntityType, string>> = {
+  hostname: 'workstation-01.corp.local',
+  ip: '192.168.1.1',
+  email: 'user@example.com',
+  domain: 'evil-domain.example',
+  account: 'DOMAIN\\username',
+  file: 'SHA256, SHA1, or MD5 hash (e.g. 44d88612fea8a8f36de82e1278abb02f)',
+  process: 'powershell.exe',
+  registry: 'HKLM\\Software\\...',
+  certificate: 'Certificate thumbprint',
+  url: 'https://evil-domain.example/payload',
+  custom: '',
+};
+
+const HASH_RE = /^[a-fA-F0-9]{32}$|^[a-fA-F0-9]{40}$|^[a-fA-F0-9]{64}$/;
+
 const s: Record<string, React.CSSProperties> = {
   form: { background: '#161b22', border: '1px solid #30363d', borderRadius: '8px', padding: '20px', marginBottom: '24px' },
   title: { fontSize: '14px', fontWeight: 600, color: '#e6edf3', marginBottom: '16px' },
@@ -166,12 +199,17 @@ export default function EntityForm({ incidentId, onCreated }: Props) {
           <div>
             <label style={s.label}>Type</label>
             <select style={s.select} value={type} onChange={(e) => handleTypeChange(e.target.value as EntityType)}>
-              {ENTITY_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              {ENTITY_TYPES.map((t) => <option key={t} value={t}>{TYPE_OPTION_LABELS[t]}</option>)}
             </select>
           </div>
-          <div>
+          <div style={{ position: 'relative' }}>
             <label style={s.label}>Value</label>
-            <input style={s.input} value={value} onChange={(e) => setValue(e.target.value)} required placeholder="192.168.1.1" />
+            <input style={s.input} value={value} onChange={(e) => setValue(e.target.value)} required placeholder={VALUE_PLACEHOLDERS[type] ?? ''} />
+            {type !== 'file' && HASH_RE.test(value.trim()) && (
+              <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, color: '#d29922', fontSize: '11px', marginTop: '4px' }}>
+                That looks like a hash — switch Type to &quot;File / Hash&quot; to enable VirusTotal, Hybrid Analysis, and abuse.ch lookups on it.
+              </div>
+            )}
           </div>
           <div>
             <label style={s.label}>Notes</label>

@@ -1,47 +1,18 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
-import multer from 'multer';
-import mammoth from 'mammoth';
-import { extractPdfText } from '../services/pdfTextExtraction';
 import { authenticate } from '../middleware/auth';
 import { requireRole } from '../middleware/rbac';
 import { platformApiKeyAuth } from '../middleware/platformApiKey';
+import { uploadSingleFile } from '../middleware/uploadSingleFile';
 import * as repo from '../repositories/indicatorRepository';
 import { exportIndicators } from '../services/indicatorExport';
 import { extractIndicators } from '../services/iocExtraction';
+import { extractTextFromFile } from '../services/iocFileExtraction';
 import { extractFromEml, extractFromMsg } from '../services/emailIocExtraction';
 import { runIndicatorEnrichment } from '../services/indicatorEnrichmentService';
 
 const router = Router();
 export const indicatorListsRouter = Router();
-
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
-
-function uploadSingleFile(req: Request, res: Response, next: (err?: unknown) => void) {
-  upload.single('file')(req, res, (err: unknown) => {
-    if (err instanceof multer.MulterError) {
-      const message = err.code === 'LIMIT_FILE_SIZE' ? 'File is larger than the 20 MB limit' : err.message;
-      res.status(400).json({ error: message, code: 'UPLOAD_ERROR' });
-      return;
-    }
-    next(err);
-  });
-}
-
-async function extractTextFromFile(file: Express.Multer.File): Promise<string> {
-  const ext = (file.originalname.split('.').pop() || '').toLowerCase();
-  if (ext === 'pdf') {
-    return extractPdfText(file.buffer);
-  }
-  if (ext === 'docx') {
-    const parsed = await mammoth.extractRawText({ buffer: file.buffer });
-    return parsed.value;
-  }
-  // .txt, .csv, .log, .eml, or anything unrecognized — read as plain UTF-8.
-  // An .eml is MIME, not plain text, but the headers and body still contain
-  // plain IOC-looking strings, which is enough for regex extraction.
-  return file.buffer.toString('utf8');
-}
 
 const INDICATOR_TYPES = ['hostname', 'ip', 'email', 'domain', 'account', 'file', 'process', 'registry', 'certificate', 'url', 'custom'] as const;
 const VERDICTS = ['malicious', 'suspicious', 'harmless', 'unreviewed'] as const;
