@@ -141,8 +141,9 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
     await recordEnrichment({ entity_id: entityId, source: 'shodan', summary: 'Skipped: no API key configured', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
   }
 
-  // Hybrid Analysis — file, url
-  if (keys['hybrid_analysis'] && ['file', 'url'].includes(entity.type)) {
+  // Hybrid Analysis — ip, domain, hostname, url, file (its query function
+  // already dispatches on all five; the gate here just has to match)
+  if (keys['hybrid_analysis'] && ['ip', 'domain', 'hostname', 'url', 'file'].includes(entity.type)) {
     try {
       const haResult = await queryHybridAnalysis(keys['hybrid_analysis'], entity.type, entity.value);
       if (haResult) {
@@ -163,7 +164,7 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
       const msg = err instanceof Error ? err.message : String(err);
       await recordEnrichment({ entity_id: entityId, source: 'hybrid_analysis', summary: `Failed: ${msg}` });
     }
-  } else if (!keys['hybrid_analysis'] && ['file', 'url'].includes(entity.type)) {
+  } else if (!keys['hybrid_analysis'] && ['ip', 'domain', 'hostname', 'url', 'file'].includes(entity.type)) {
     await recordEnrichment({ entity_id: entityId, source: 'hybrid_analysis', summary: 'Skipped: no API key configured', triggered_by: triggeredBy, triggered_by_name: triggeredByName });
   }
 
@@ -174,9 +175,14 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
       if (abusechResult) {
         enrichmentData.abusech = abusechResult;
         const hits = (abusechResult.urlhaus?.url_count ?? 0) + (abusechResult.threatfox?.matches ?? 0) + (abusechResult.malwarebazaar?.found ? 1 : 0);
+        // URLhaus/ThreatFox/MalwareBazaar only list confirmed-malicious
+        // indicators (unlike e.g. AbuseIPDB's probabilistic confidence
+        // score) — any hit is a definite verdict, not a maybe.
+        const abusechVerdict = hits > 0 ? 'malicious' : 'clean';
         await recordEnrichment({
           entity_id: entityId,
           source: 'abusech',
+          verdict: abusechVerdict,
           raw_result: abusechResult as unknown as Record<string, unknown>,
           summary: hits > 0 ? `abuse.ch: ${hits} hit(s) across URLhaus/ThreatFox/MalwareBazaar` : 'abuse.ch: no hits found',
         });
@@ -211,7 +217,9 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
   }
 
   if (ha?.top_verdict === 'malicious') verdict = 'malicious';
-  else if (verdict !== 'malicious' && abusechHits > 0) verdict = 'suspicious';
+  // Same reasoning as the per-source verdict above: a hit from these
+  // curated feeds is a confirmed detection, not a mere signal to weigh.
+  if (abusechHits > 0) verdict = 'malicious';
 
   enrichmentData.verdict = verdict;
 
@@ -234,11 +242,15 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
     if (shodanTyped?.org != null) tiFields['ti_org'] = shodanTyped.org;
     if (vtTyped?.malicious != null) tiFields['ti_vt_malicious'] = vtTyped.malicious;
     if (vtTyped?.suspicious != null) tiFields['ti_vt_suspicious'] = vtTyped.suspicious;
+    if (haTyped?.top_verdict != null) tiFields['ti_ha_verdict'] = haTyped.top_verdict;
+    if (haTyped?.top_threat_score != null) tiFields['ti_ha_threat_score'] = haTyped.top_threat_score;
     if (abusechTyped?.urlhaus?.url_count != null) tiFields['ti_abusech_urlhaus_hits'] = abusechTyped.urlhaus.url_count;
     if (abusechTyped?.threatfox?.matches != null) tiFields['ti_abusech_threatfox_hits'] = abusechTyped.threatfox.matches;
   } else if (entity.type === 'domain') {
     if (vtTyped?.malicious != null) tiFields['ti_vt_malicious'] = vtTyped.malicious;
     if (vtTyped?.suspicious != null) tiFields['ti_vt_suspicious'] = vtTyped.suspicious;
+    if (haTyped?.top_verdict != null) tiFields['ti_ha_verdict'] = haTyped.top_verdict;
+    if (haTyped?.top_threat_score != null) tiFields['ti_ha_threat_score'] = haTyped.top_threat_score;
     if (abusechTyped?.urlhaus?.url_count != null) tiFields['ti_abusech_urlhaus_hits'] = abusechTyped.urlhaus.url_count;
     if (abusechTyped?.threatfox?.matches != null) tiFields['ti_abusech_threatfox_hits'] = abusechTyped.threatfox.matches;
   } else if (entity.type === 'url') {
@@ -259,9 +271,11 @@ export async function runEnrichment(entityId: string, orgId: string, triggeredBy
     if (abusechTyped?.threatfox?.matches != null) tiFields['ti_abusech_threatfox_hits'] = abusechTyped.threatfox.matches;
   } else if (entity.type === 'hostname') {
     // Shodan is IP-only (its host lookup takes an address, not a hostname —
-    // see shodan.ts) so it never runs here; VirusTotal does.
+    // see shodan.ts) so it never runs here; VirusTotal and Hybrid Analysis do.
     if (vtTyped?.malicious != null) tiFields['ti_vt_malicious'] = vtTyped.malicious;
     if (vtTyped?.suspicious != null) tiFields['ti_vt_suspicious'] = vtTyped.suspicious;
+    if (haTyped?.top_verdict != null) tiFields['ti_ha_verdict'] = haTyped.top_verdict;
+    if (haTyped?.top_threat_score != null) tiFields['ti_ha_threat_score'] = haTyped.top_threat_score;
     if (abusechTyped?.urlhaus?.url_count != null) tiFields['ti_abusech_urlhaus_hits'] = abusechTyped.urlhaus.url_count;
     if (abusechTyped?.threatfox?.matches != null) tiFields['ti_abusech_threatfox_hits'] = abusechTyped.threatfox.matches;
   }
